@@ -1,0 +1,355 @@
+/**
+ * Store dei dati: caricato all'avvio dalla cartella, aggiornato in modo ottimistico
+ * e sincronizzato tra le finestre tramite gli eventi del core.
+ */
+import { create } from "zustand";
+import { addDaysISO, datePart, diffDays, hasTime, nowLocal, todayISO } from "../core/dates";
+import { newId } from "../core/ids";
+import { blankDiagram, blankEvent, blankNote, blankProject, blankTask, defaultSettings, NORMALIZERS, normalizeSettings } from "../core/model";
+import { nextOccurrence } from "../core/recurrence";
+import type { Collection, CollectionMap, Diagram, HubEvent, InboxItem, Note, Project, Settings, Task } from "../core/types";
+import { asHubError, backend, type AppInfo, type ChangeEvent, type LockInfo } from "../lib/backend";
+import { toast } from "./ui";
+
+type Maps = { [K in Collection]: Record<string, CollectionMap[K]> };
+
+export interface HubState extends Maps {
+  status: "booting" | "setup" | "locked" | "ready" | "error";
+  info: AppInfo | null;
+  lockedBy: LockInfo | null;
+  lockTaken: LockInfo | null;
+  pendingDir: string | null;
+  error: string | null;
+  settings: Settings;
+  issues: { file: string; kind: string; message: string }[];
+  loadedAt: number;
+
+  boot(): Promise<void>;
+  openDir(path: string, force?: boolean): Promise<boolean>;
+  reload(): Promise<void>;
+  applyChange(e: ChangeEvent): void;
+
+  save<K extends Collection>(collection: K, item: CollectionMap[K]): Promise<CollectionMap[K] | null>;
+  remove(collection: Collection, id: string, label?: string): Promise<void>;
+
+  addTask(partial: Partial<Task>): Promise<Task | null>;
+  updateTask(id: string, patch: Partial<Task>): Promise<void>;
+  completeTask(id: string): Promise<void>;
+  reopenTask(id: string): Promise<void>;
+  snoozeTask(id: string, due: string): Promise<void>;
+  deleteTask(id: string): Promise<void>;
+
+  addProject(partial: Partial<Project>): Promise<Project | null>;
+  updateProject(id: string, patch: Partial<Project>): Promise<void>;
+  addEvent(partial: Partial<HubEvent>): Promise<HubEvent | null>;
+  updateEvent(id: string, patch: Partial<HubEvent>): Promise<void>;
+  addNote(partial: Partial<Note>): Promise<Note | null>;
+  updateNote(id: string, patch: Partial<Note>): Promise<void>;
+  addInbox(text: string, source: InboxItem["source"]): Promise<InboxItem | null>;
+  addDiagram(partial: Partial<Diagram>): Promise<Diagram | null>;
+  updateDiagram(id: string, patch: Partial<Diagram>): Promise<void>;
+
+  updateSettings(patch: Partial<Settings>): Promise<void>;
+}
+
+const empty = (): Maps => ({ tasks: {}, projects: {}, events: {}, notes: {}, inbox: {}, diagrams: {} });
+
+function toMaps(collections: Record<string, Record<string, unknown>[]>): Maps {
+  const maps = empty();
+  for (const c of Object.keys(maps) as Collection[]) {
+    for (const raw of collections[c] ?? []) {
+      const item = NORMALIZERS[c](raw) as { id: string };
+      (maps[c] as Record<string, unknown>)[item.id] = item;
+    }
+  }
+  return maps;
+}
+
+export const useHub = create<HubState>((set, get) => ({
+  ...empty(),
+  status: "booting",
+  info: null,
+  lockedBy: null,
+  lockTaken: null,
+  pendingDir: null,
+  error: null,
+  settings: defaultSettings(),
+  issues: [],
+  loadedAt: 0,
+
+  async boot() {
+    try {
+      const info = await backend().getAppInfo();
+      set({ info });
+      if (!info.dataDir) {
+        set({ status: "setup" });
+        return;
+      }
+      // Le finestre secondarie non prendono il lock: lo gestisce la principale
+      if (backend().label !== "main") {
+        await get().reload();
+        return;
+      }
+      await get().openDir(info.dataDir);
+    } catch (e) {
+      const err = asHubError(e);
+      if (err.code === "no_root") {
+        // finestra secondaria aperta prima della principale: attende l'evento di caricamento
+        set({ status: "booting" });
+        return;
+      }
+      set({ status: "error", error: err.message });
+    }
+  },
+
+  async openDir(path, force = false) {
+    try {
+      const res = await backend().openDataDir(path, force);
+      if (!res.opened) {
+        set({ status: "locked", lockedBy: res.lockedBy, pendingDir: path });
+        return false;
+      }
+      set({ lockedBy: null, pendingDir: null, info: { ...(get().info as AppInfo), dataDir: path } });
+      await get().reload();
+      return true;
+    } catch (e) {
+      const err = asHubError(e);
+      set({ status: get().status === "ready" ? "ready" : "setup", error: err.message });
+      toast("error", `Impossibile aprire la cartella: ${err.message}`);
+      return false;
+    }
+  },
+
+  async reload() {
+    const res = await backend().loadAll();
+    const maps = toMaps(res.collections);
+    const settings = res.settings ? normalizeSettings(res.settings) : defaultSettings();
+    set({ ...maps, settings, issues: res.issues, status: "ready", error: null, loadedAt: Date.now() });
+    if (!res.settings && backend().label === "main") {
+      await backend().writeSettings(settings).catch(() => {});
+    }
+  },
+
+  applyChange(e) {
+    if (e.origin === backend().label) return;
+    const c = e.collection;
+    const current = get()[c] as Record<string, { rev: number }>;
+    if (!e.item) {
+      if (!current[e.id]) return;
+      const next = { ...current };
+      delete next[e.id];
+      set({ [c]: next } as Partial<HubState>);
+      return;
+    }
+    const item = NORMALIZERS[c](e.item) as { id: string; rev: number };
+    if (current[e.id] && current[e.id].rev > item.rev) return;
+    set({ [c]: { ...current, [e.id]: item } } as Partial<HubState>);
+  },
+
+  async save(collection, next) {
+    const map = get()[collection] as Record<string, CollectionMap[typeof collection]>;
+    const prev = map[next.id];
+    const expected = prev ? prev.rev : null;
+    const item = { ...next, rev: (prev?.rev ?? 0) + 1, updatedAt: nowLocal() };
+    set({ [collection]: { ...map, [item.id]: item } } as Partial<HubState>);
+    try {
+      await backend().writeItem(collection, item.id, item, expected);
+      return item;
+    } catch (e) {
+      const err = asHubError(e);
+      const current = { ...(get()[collection] as Record<string, unknown>) };
+      if (err.code === "conflict" && err.data) {
+        await backend().saveConflict(collection, item.id, item).catch(() => {});
+        current[item.id] = NORMALIZERS[collection](err.data as Record<string, unknown>);
+        set({ [collection]: current } as Partial<HubState>);
+        toast("warning", "L'elemento era stato modificato altrove: tenuta la versione su disco, la tua è salvata nella cartella conflicts.");
+      } else if (err.code === "gone") {
+        delete current[item.id];
+        set({ [collection]: current } as Partial<HubState>);
+        toast("warning", "L'elemento era stato eliminato altrove.");
+      } else {
+        if (prev) current[item.id] = prev;
+        else delete current[item.id];
+        set({ [collection]: current } as Partial<HubState>);
+        toast("error", `Salvataggio non riuscito: ${err.message}`);
+      }
+      return null;
+    }
+  },
+
+  async remove(collection, id, label) {
+    const map = { ...(get()[collection] as Record<string, unknown>) };
+    const prev = map[id];
+    delete map[id];
+    set({ [collection]: map } as Partial<HubState>);
+    try {
+      await backend().deleteItem(collection, id);
+      if (label) {
+        toast("info", `${label} spostato nel cestino`, {
+          label: "Annulla",
+          run: async () => {
+            const item = await backend().restoreItem(collection, id);
+            const m = { ...(get()[collection] as Record<string, unknown>) };
+            m[id] = NORMALIZERS[collection](item);
+            set({ [collection]: m } as Partial<HubState>);
+          },
+        });
+      }
+    } catch (e) {
+      const m = { ...(get()[collection] as Record<string, unknown>) };
+      m[id] = prev;
+      set({ [collection]: m } as Partial<HubState>);
+      toast("error", `Eliminazione non riuscita: ${asHubError(e).message}`);
+    }
+  },
+
+  // ------------------------------------------------------------ attività
+
+  async addTask(partial) {
+    const order = Date.now();
+    return get().save("tasks", blankTask({ order, ...partial }));
+  },
+
+  async updateTask(id, patch) {
+    const t = get().tasks[id];
+    if (!t) return;
+    await get().save("tasks", { ...t, ...patch });
+  },
+
+  async completeTask(id) {
+    const t = get().tasks[id];
+    if (!t) return;
+    const now = nowLocal();
+    let spawned: Task | null = null;
+    if (t.recurrence && t.due) {
+      const today = todayISO();
+      const nextDay = nextOccurrence(t.recurrence, datePart(t.due), today);
+      const shift = diffDays(nextDay, datePart(t.due));
+      const shiftDT = (s?: string) => (s ? addDaysISO(datePart(s), shift) + s.slice(10) : undefined);
+      spawned = await get().save(
+        "tasks",
+        blankTask({
+          ...t,
+          id: newId(),
+          rev: 0,
+          createdAt: now,
+          seriesId: t.seriesId ?? t.id,
+          status: "todo",
+          due: hasTime(t.due) ? `${nextDay}${t.due.slice(10)}` : nextDay,
+          start: t.start ? addDaysISO(t.start, shift) : undefined,
+          plannedStart: shiftDT(t.plannedStart),
+          plannedEnd: shiftDT(t.plannedEnd),
+          checklist: t.checklist.map((c) => ({ ...c, id: newId(), done: false })),
+          reminders: t.reminders.filter((r) => r.offsetMin !== undefined).map((r) => ({ ...r, id: newId(), firedAt: undefined })),
+          attachments: t.attachments.filter((a) => a.kind === "link"),
+          completedAt: undefined,
+          snoozeCount: 0,
+        }),
+      );
+    }
+    const done = await get().save("tasks", { ...t, status: "done", completedAt: now });
+    if (!done) return;
+    toast("success", spawned ? `Completata · prossima: ${spawned.due!.slice(0, 10).split("-").reverse().join("/")}` : "Attività completata", {
+      label: "Annulla",
+      run: async () => {
+        const cur = get().tasks[id];
+        if (cur) await get().save("tasks", { ...cur, status: t.status, completedAt: undefined });
+        if (spawned) await get().remove("tasks", spawned.id);
+      },
+    });
+  },
+
+  async reopenTask(id) {
+    const t = get().tasks[id];
+    if (t) await get().save("tasks", { ...t, status: "todo", completedAt: undefined });
+  },
+
+  async snoozeTask(id, due) {
+    const t = get().tasks[id];
+    if (!t) return;
+    const patch: Partial<Task> = { due, snoozeCount: t.snoozeCount + 1 };
+    if (t.plannedStart && datePart(t.plannedStart) !== datePart(due)) {
+      patch.plannedStart = undefined;
+      patch.plannedEnd = undefined;
+    }
+    patch.reminders = t.reminders.map((r) => (r.offsetMin !== undefined ? { ...r, firedAt: undefined } : r));
+    await get().save("tasks", { ...t, ...patch });
+  },
+
+  async deleteTask(id) {
+    const t = get().tasks[id];
+    if (!t) return;
+    const children = Object.values(get().tasks).filter((c) => c.parentId === id);
+    for (const c of children) await get().remove("tasks", c.id);
+    await get().remove("tasks", id, children.length ? `Attività (con ${children.length} sotto-attività)` : "Attività");
+  },
+
+  // ------------------------------------------------------------ altri elementi
+
+  async addProject(partial) {
+    return get().save("projects", blankProject(partial));
+  },
+  async updateProject(id, patch) {
+    const p = get().projects[id];
+    if (p) await get().save("projects", { ...p, ...patch });
+  },
+  async addEvent(partial) {
+    return get().save("events", blankEvent(partial));
+  },
+  async updateEvent(id, patch) {
+    const e = get().events[id];
+    if (e) await get().save("events", { ...e, ...patch });
+  },
+  async addNote(partial) {
+    return get().save("notes", blankNote(partial));
+  },
+  async updateNote(id, patch) {
+    const n = get().notes[id];
+    if (n) await get().save("notes", { ...n, ...patch });
+  },
+  async addInbox(text, source) {
+    const now = nowLocal();
+    return get().save("inbox", { id: newId(), rev: 0, createdAt: now, updatedAt: now, text, source });
+  },
+
+  async addDiagram(partial) {
+    return get().save("diagrams", blankDiagram(partial));
+  },
+  async updateDiagram(id, patch) {
+    const d = get().diagrams[id];
+    if (d) await get().save("diagrams", { ...d, ...patch });
+  },
+
+  async updateSettings(patch) {
+    const prev = get().settings;
+    const next = { ...prev, ...patch };
+    set({ settings: next });
+    try {
+      await backend().writeSettings(next);
+    } catch (e) {
+      set({ settings: prev });
+      toast("error", `Impostazioni non salvate: ${asHubError(e).message}`);
+    }
+  },
+}));
+
+/** Liste memorizzate: evitano di ricreare array a ogni render. */
+const cache = new WeakMap<object, unknown[]>();
+export function list<T>(map: Record<string, T>): T[] {
+  let v = cache.get(map) as T[] | undefined;
+  if (!v) {
+    v = Object.values(map);
+    cache.set(map, v);
+  }
+  return v;
+}
+
+export function useTasks(): Task[] {
+  return list(useHub((s) => s.tasks));
+}
+export function useProjects(): Project[] {
+  return list(useHub((s) => s.projects));
+}
+export function useEvents(): HubEvent[] {
+  return list(useHub((s) => s.events));
+}

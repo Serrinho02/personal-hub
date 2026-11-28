@@ -1,0 +1,230 @@
+/**
+ * Esportazione vettoriale dell'editor su misura: genera un SVG "puro" (niente HTML incorporato)
+ * a partire dai dati del diagramma. Funziona allo stesso modo in WebView2 e WebKit e si apre
+ * correttamente anche in PowerPoint, Visio e nei browser.
+ */
+import { getBezierPath, getSmoothStepPath, getStraightPath, Position } from "@xyflow/react";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { DEVICES } from "./catalog";
+import type { HubEdge, HubNode } from "./nodes";
+
+const FONT = "Segoe UI, Inter, Helvetica, Arial, sans-serif";
+const MONO = "Cascadia Code, Consolas, monospace";
+const TEXT = "#18181b";
+const MUTED = "#6b6b76";
+
+const esc = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+/** Mescola un colore esadecimale con il bianco (pct = percentuale del colore). */
+function tint(hex: string, pct: number): string {
+  const h = hex.replace("#", "");
+  const n = parseInt(h.length === 3 ? h.split("").map((c) => c + c).join("") : h, 16);
+  const r = (n >> 16) & 255;
+  const g = (n >> 8) & 255;
+  const b = n & 255;
+  const m = (c: number) => Math.round(c * (pct / 100) + 255 * (1 - pct / 100));
+  return `#${[m(r), m(g), m(b)].map((c) => c.toString(16).padStart(2, "0")).join("")}`;
+}
+
+/** Spezza un testo in righe di larghezza massima approssimata. */
+function wrap(text: string, maxChars: number): string[] {
+  const out: string[] = [];
+  for (const para of text.split("\n")) {
+    let line = "";
+    for (const word of para.split(/\s+/)) {
+      if (!word) continue;
+      if ((line + " " + word).trim().length > maxChars && line) {
+        out.push(line);
+        line = word;
+      } else line = (line + " " + word).trim();
+    }
+    out.push(line);
+  }
+  return out;
+}
+
+function textBlock(lines: string[], cx: number, firstBaseline: number, opts: { size: number; weight?: number; color?: string; mono?: boolean; lineHeight?: number }) {
+  const lh = opts.lineHeight ?? opts.size * 1.3;
+  return lines
+    .map(
+      (l, i) =>
+        `<text x="${cx}" y="${firstBaseline + i * lh}" text-anchor="middle" font-family="${opts.mono ? MONO : FONT}" font-size="${opts.size}" font-weight="${opts.weight ?? 400}" fill="${opts.color ?? TEXT}" stroke="#ffffff" stroke-width="3" stroke-linejoin="round" paint-order="stroke">${esc(l)}</text>`,
+    )
+    .join("");
+}
+
+const size = (n: HubNode) => ({
+  w: n.measured?.width ?? n.width ?? (n.type === "device" ? 124 : 140),
+  h: n.measured?.height ?? n.height ?? (n.type === "device" ? 90 : 60),
+});
+
+/** Coordinate di un punto di connessione (stessa geometria dei nodi a schermo). */
+function handlePoint(n: HubNode, side: string | null | undefined): { x: number; y: number; pos: Position } {
+  const { w, h } = size(n);
+  let box = { x: n.position.x, y: n.position.y, w, h };
+  if (n.type === "device") {
+    if (side === "b" || !side) return { x: n.position.x + w / 2, y: n.position.y + h, pos: Position.Bottom };
+    box = { x: n.position.x + (w - 58) / 2, y: n.position.y, w: 58, h: 58 };
+  }
+  switch (side) {
+    case "t":
+      return { x: box.x + box.w / 2, y: box.y, pos: Position.Top };
+    case "r":
+      return { x: box.x + box.w, y: box.y + box.h / 2, pos: Position.Right };
+    case "l":
+      return { x: box.x, y: box.y + box.h / 2, pos: Position.Left };
+    default:
+      return { x: box.x + box.w / 2, y: box.y + box.h, pos: Position.Bottom };
+  }
+}
+
+function iconSvg(kind: string, color: string, x: number, y: number) {
+  const def = DEVICES[kind as keyof typeof DEVICES] ?? DEVICES.server;
+  const markup = renderToStaticMarkup(createElement(def.icon, { size: 27, strokeWidth: 1.7, color }));
+  return `<g transform="translate(${x},${y})">${markup}</g>`;
+}
+
+function nodeSvg(n: HubNode): string {
+  const { w, h } = size(n);
+  const { x, y } = n.position;
+  if (n.type === "zone") {
+    const c = n.data.color;
+    const title = n.data.label.toUpperCase();
+    const tw = title.length * 7.2 + 20;
+    return (
+      `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="16" fill="${tint(c, 6)}" stroke="${tint(c, 55)}" stroke-width="1.5" stroke-dasharray="6 5"/>` +
+      `<rect x="${x + 12}" y="${y - 11}" width="${tw}" height="22" rx="11" fill="${c}"/>` +
+      `<text x="${x + 12 + tw / 2}" y="${y + 4}" text-anchor="middle" font-family="${FONT}" font-size="11" font-weight="700" letter-spacing="0.6" fill="#ffffff">${esc(title)}</text>`
+    );
+  }
+  if (n.type === "note") {
+    const lines = wrap(n.data.label, Math.max(8, Math.floor((w - 24) / 6.6)));
+    return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" fill="#fef3c7" stroke="#fcd34d"/>` + lines.map((l, i) => `<text x="${x + 12}" y="${y + 22 + i * 17}" font-family="${FONT}" font-size="12.5" fill="#451a03">${esc(l)}</text>`).join("");
+  }
+  if (n.type === "device") {
+    const def = DEVICES[n.data.kind] ?? DEVICES.server;
+    const c = n.data.color ?? def.color;
+    const tx = x + (w - 58) / 2;
+    const label = wrap(n.data.label, 18);
+    const sub = n.data.sub ? wrap(n.data.sub, 20) : [];
+    return (
+      `<rect x="${tx}" y="${y + 1.5}" width="58" height="58" rx="16" fill="#000" opacity="0.06"/>` +
+      `<rect x="${tx}" y="${y}" width="58" height="58" rx="16" fill="${tint(c, 12)}" stroke="${tint(c, 38)}"/>` +
+      iconSvg(n.data.kind, c, tx + 15.5, y + 15.5) +
+      textBlock(label, x + w / 2, y + 58 + 18, { size: 12, weight: 600 }) +
+      (sub.length ? textBlock(sub, x + w / 2, y + 58 + 18 + label.length * 15.6 + 1, { size: 10.5, color: MUTED, mono: true, lineHeight: 13 }) : "")
+    );
+  }
+  // forme
+  const c = n.data.color ?? "#6366f1";
+  const fill = tint(c, 12);
+  const stroke = tint(c, 70);
+  const sx = (px: number) => x + (px / 100) * w;
+  const sy = (py: number) => y + (py / 100) * h;
+  let shape = "";
+  switch (n.data.shape) {
+    case "rect":
+    case "rounded":
+    case "pill": {
+      const rx = n.data.shape === "pill" ? h / 2 : n.data.shape === "rounded" ? 12 : 3;
+      shape = `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="${rx}" fill="${fill}" stroke="${stroke}" stroke-width="1.5"/>`;
+      break;
+    }
+    case "ellipse":
+      shape = `<ellipse cx="${x + w / 2}" cy="${y + h / 2}" rx="${w / 2}" ry="${h / 2}" fill="${fill}" stroke="${stroke}" stroke-width="1.5"/>`;
+      break;
+    case "diamond":
+      shape = `<polygon points="${sx(50)},${sy(0)} ${sx(100)},${sy(50)} ${sx(50)},${sy(100)} ${sx(0)},${sy(50)}" fill="${fill}" stroke="${stroke}" stroke-width="1.5"/>`;
+      break;
+    case "parallelogram":
+      shape = `<polygon points="${sx(14)},${sy(0)} ${sx(100)},${sy(0)} ${sx(86)},${sy(100)} ${sx(0)},${sy(100)}" fill="${fill}" stroke="${stroke}" stroke-width="1.5"/>`;
+      break;
+    case "document":
+      shape = `<path d="M${sx(0)},${sy(0)} H${sx(100)} V${sy(84)} C${sx(75)},${sy(72)} ${sx(60)},${sy(104)} ${sx(40)},${sy(94)} C${sx(25)},${sy(86)} ${sx(12)},${sy(90)} ${sx(0)},${sy(96)} Z" fill="${fill}" stroke="${stroke}" stroke-width="1.5"/>`;
+      break;
+    case "cylinder":
+      shape =
+        `<path d="M${sx(0)},${sy(12)} C${sx(0)},${sy(-3)} ${sx(100)},${sy(-3)} ${sx(100)},${sy(12)} V${sy(88)} C${sx(100)},${sy(103)} ${sx(0)},${sy(103)} ${sx(0)},${sy(88)} Z" fill="${fill}" stroke="${stroke}" stroke-width="1.5"/>` +
+        `<path d="M${sx(0)},${sy(12)} C${sx(0)},${sy(27)} ${sx(100)},${sy(27)} ${sx(100)},${sy(12)}" fill="none" stroke="${stroke}" stroke-width="1.5"/>`;
+      break;
+    default:
+      shape = "";
+  }
+  const isText = n.data.shape === "text";
+  const fs = isText ? 14 : 12.5;
+  const lines = wrap(n.data.label, Math.max(6, Math.floor((w - 24) / (fs * 0.55))));
+  const lh = fs * 1.35;
+  const top = y + h / 2 - ((lines.length - 1) * lh) / 2 + fs * 0.35 + (n.data.shape === "cylinder" ? 6 : 0);
+  return shape + textBlock(lines, x + w / 2, top, { size: fs, weight: 500, lineHeight: lh });
+}
+
+function edgeSvg(e: HubEdge, byId: Map<string, HubNode>, markers: Set<string>): string {
+  const s = byId.get(e.source);
+  const t = byId.get(e.target);
+  if (!s || !t) return "";
+  const d = { path: "smooth", arrow: "none", ...(e.data ?? {}) } as NonNullable<HubEdge["data"]>;
+  const a = handlePoint(s, e.sourceHandle);
+  const b = handlePoint(t, e.targetHandle);
+  const args = { sourceX: a.x, sourceY: a.y, sourcePosition: a.pos, targetX: b.x, targetY: b.y, targetPosition: b.pos };
+  const [path, lx, ly] = d.path === "straight" ? getStraightPath(args) : d.path === "bezier" ? getBezierPath(args) : getSmoothStepPath({ ...args, borderRadius: d.path === "step" ? 0 : 14, offset: 22 });
+  const color = d.color ?? "#64748b";
+  const mid = `arrow-${color.replace("#", "")}`;
+  if (d.arrow !== "none") markers.add(color);
+  let out = `<path d="${path}" fill="none" stroke="${color}" stroke-width="${d.width ?? 1.75}"${d.dashed || d.animated ? ' stroke-dasharray="6 5"' : ""}${d.arrow !== "none" ? ` marker-end="url(#${mid})"` : ""}${d.arrow === "both" ? ` marker-start="url(#${mid})"` : ""} stroke-linejoin="round"/>`;
+  if (d.label) {
+    const w = d.label.length * 6.4 + 18;
+    out += `<rect x="${lx - w / 2}" y="${ly - 10}" width="${w}" height="20" rx="10" fill="#ffffff" stroke="${tint(color, 40)}"/><text x="${lx}" y="${ly + 4}" text-anchor="middle" font-family="${FONT}" font-size="11" font-weight="500" fill="${TEXT}">${esc(d.label)}</text>`;
+  }
+  return out;
+}
+
+export function sceneToSvg(nodes: HubNode[], edges: HubEdge[], title?: string): { svg: string; width: number; height: number } {
+  if (!nodes.length) throw new Error("Il diagramma è vuoto");
+  const pad = 32;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const n of nodes) {
+    const { w, h } = size(n);
+    minX = Math.min(minX, n.position.x);
+    minY = Math.min(minY, n.position.y - (n.type === "zone" ? 12 : 0));
+    maxX = Math.max(maxX, n.position.x + w);
+    maxY = Math.max(maxY, n.position.y + h);
+  }
+  const width = Math.ceil(maxX - minX + pad * 2);
+  const height = Math.ceil(maxY - minY + pad * 2);
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const markers = new Set<string>();
+  const zones = nodes.filter((n) => n.type === "zone");
+  const others = nodes.filter((n) => n.type !== "zone");
+  const body = zones.map(nodeSvg).join("") + edges.map((e) => edgeSvg(e, byId, markers)).join("") + others.map(nodeSvg).join("");
+  const defs = [...markers]
+    .map((c) => `<marker id="arrow-${c.replace("#", "")}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${c}"/></marker>`)
+    .join("");
+  const svg =
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${minX - pad} ${minY - pad} ${width} ${height}">` +
+    (title ? `<title>${esc(title)}</title>` : "") +
+    `<defs>${defs}</defs><rect x="${minX - pad}" y="${minY - pad}" width="${width}" height="${height}" fill="#ffffff"/>${body}</svg>`;
+  return { svg, width, height };
+}
+
+/** Converte l'SVG in PNG (data URL) disegnandolo su un canvas. */
+export function svgToPng(svg: string, width: number, height: number, scale = 2): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement("canvas");
+      canvas.width = Math.ceil(width * scale);
+      canvas.height = Math.ceil(height * scale);
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return reject(new Error("Canvas non disponibile"));
+      ctx.scale(scale, scale);
+      ctx.drawImage(img, 0, 0, width, height);
+      resolve(canvas.toDataURL("image/png"));
+    };
+    img.onerror = () => reject(new Error("Impossibile generare l'immagine"));
+    img.src = `data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(svg)))}`;
+  });
+}
