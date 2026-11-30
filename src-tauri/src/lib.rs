@@ -3,6 +3,7 @@
 
 mod backup;
 mod storage;
+mod vault;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -79,7 +80,7 @@ fn read_config(app: &AppHandle) -> Value {
 }
 
 fn write_config(app: &AppHandle, value: &Value) -> HubResult<()> {
-    storage::write_json(&config_path(app)?, value)
+    storage::write_json_plain(&config_path(app)?, value)
 }
 
 #[derive(Serialize)]
@@ -120,6 +121,8 @@ fn get_app_info(app: AppHandle) -> AppInfo {
 struct OpenResult {
     opened: bool,
     locked_by: Option<storage::LockInfo>,
+    /// cartella cifrata e ancora bloccata: serve la password
+    sealed: bool,
 }
 
 /// Apre (e se serve crea) la cartella dati. Se un altro PC la sta usando restituisce
@@ -133,7 +136,7 @@ fn open_data_dir(app: AppHandle, hub: State<Hub>, path: String, force: bool) -> 
     storage::ensure_structure(&root)?;
     if !force {
         if let Some(lock) = storage::foreign_lock(&root, &hub.instance) {
-            return Ok(OpenResult { opened: false, locked_by: Some(lock) });
+            return Ok(OpenResult { opened: false, locked_by: Some(lock), sealed: false });
         }
     }
     // Rilascia l'eventuale cartella precedente
@@ -144,14 +147,16 @@ fn open_data_dir(app: AppHandle, hub: State<Hub>, path: String, force: bool) -> 
     }
     storage::write_lock(&root, &hub.instance)?;
     storage::cleanup_temp(&root);
-    // Le immagini delle note vengono mostrate tramite il protocollo asset, limitato agli allegati
-    let _ = app.asset_protocol_scope().allow_directory(root.join("attachments"), true);
     *hub.root.lock().unwrap() = Some(root.clone());
+    vault::on_open(&root);
+    if vault::is_sealed() {
+        vault::try_remembered(&root);
+    }
     let mut cfg = read_config(&app);
     cfg["dataDir"] = json!(root.to_string_lossy());
     write_config(&app, &cfg)?;
     let _ = app.emit("hub://reloaded", ());
-    Ok(OpenResult { opened: true, locked_by: None })
+    Ok(OpenResult { opened: true, locked_by: None, sealed: vault::is_sealed() })
 }
 
 #[tauri::command]
@@ -352,9 +357,153 @@ fn open_attachment(app: AppHandle, hub: State<Hub>, path: String) -> HubResult<(
     if !full.exists() {
         return Err(HubError::new("missing", "Il file allegato non esiste più"));
     }
+    let raw = std::fs::read(&full)?;
+    let target = if vault::is_encrypted_bytes(&raw) {
+        // file cifrato: una copia in chiaro nella cartella temporanea locale (mai su OneDrive)
+        let dir = std::env::temp_dir().join("PersonalHub");
+        std::fs::create_dir_all(&dir)?;
+        let name = full.file_name().map(|n| n.to_owned()).unwrap_or_else(|| "allegato".into());
+        let out = dir.join(name);
+        std::fs::write(&out, vault::open(raw)?)?;
+        out
+    } else {
+        full
+    };
     app.opener()
-        .open_path(full.to_string_lossy().to_string(), None::<&str>)
+        .open_path(target.to_string_lossy().to_string(), None::<&str>)
         .map_err(|e| HubError::new("open", e.to_string()))
+}
+
+// ---------------------------------------------------------------- cifratura
+
+#[tauri::command]
+fn vault_status(hub: State<Hub>) -> HubResult<Value> {
+    Ok(vault::status(&hub.root()?))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EnableResult {
+    recovery_code: String,
+    converted: u32,
+}
+
+/// Attiva la cifratura e converte tutti i file esistenti (backup compresi).
+#[tauri::command]
+async fn vault_enable(app: AppHandle, password: String, remember: bool) -> HubResult<EnableResult> {
+    let hub = app.state::<Hub>();
+    let root = hub.root()?;
+    let _g = hub.write_guard.lock().unwrap();
+    let code = vault::enable(&root, &password)?;
+    let converted = storage::encrypt_all(&root)?;
+    backup::seal_plain_backups(&root)?;
+    if remember {
+        // facoltativo: se il Gestore credenziali non risponde la cifratura resta comunque attiva
+        let _ = vault::unlock(&root, &password, true);
+    }
+    let _ = app.emit("hub://vault", ());
+    Ok(EnableResult { recovery_code: code, converted })
+}
+
+#[tauri::command]
+async fn vault_unlock(app: AppHandle, password: String, remember: bool) -> HubResult<()> {
+    let root = app.state::<Hub>().root()?;
+    vault::unlock(&root, &password, remember)?;
+    let _ = app.emit("hub://reloaded", ());
+    Ok(())
+}
+
+#[tauri::command]
+async fn vault_recover(app: AppHandle, code: String, new_password: String) -> HubResult<()> {
+    let root = app.state::<Hub>().root()?;
+    vault::recover(&root, &code, &new_password)?;
+    let _ = app.emit("hub://reloaded", ());
+    Ok(())
+}
+
+#[tauri::command]
+async fn vault_change_password(app: AppHandle, old_password: String, new_password: String) -> HubResult<()> {
+    let root = app.state::<Hub>().root()?;
+    vault::change_password(&root, &old_password, &new_password)
+}
+
+#[tauri::command]
+fn vault_new_recovery(hub: State<Hub>) -> HubResult<String> {
+    vault::new_recovery(&hub.root()?)
+}
+
+#[tauri::command]
+fn vault_lock(app: AppHandle, hub: State<Hub>) -> HubResult<()> {
+    let _ = hub.root()?;
+    vault::lock();
+    let _ = app.emit("hub://sealed", ());
+    Ok(())
+}
+
+/// Smette di ricordare la chiave su questo PC (la password servirà al prossimo avvio).
+#[tauri::command]
+fn vault_forget_device(hub: State<Hub>) -> HubResult<()> {
+    vault::forget(&hub.root()?);
+    Ok(())
+}
+
+/// Ricorda la chiave su questo PC (richiede la password).
+#[tauri::command]
+async fn vault_remember(app: AppHandle, password: String) -> HubResult<()> {
+    let root = app.state::<Hub>().root()?;
+    vault::unlock(&root, &password, true)
+}
+
+/// Serve le immagini della cartella allegati, decifrandole al volo (protocollo hubfile://).
+fn serve_file(app: &AppHandle, uri_path: &str) -> tauri::http::Response<Vec<u8>> {
+    use tauri::http::{Response, StatusCode};
+    let fail = |code: StatusCode| Response::builder().status(code).body(Vec::new()).unwrap();
+    let rel = percent_decode(uri_path.trim_start_matches('/'));
+    if !rel.starts_with("attachments/") {
+        return fail(StatusCode::FORBIDDEN);
+    }
+    let Ok(root) = app.state::<Hub>().root() else { return fail(StatusCode::SERVICE_UNAVAILABLE) };
+    let Ok(path) = storage::resolve_inside(&root, &rel) else { return fail(StatusCode::FORBIDDEN) };
+    let bytes = match storage::read_bytes(&path) {
+        Ok(b) => b,
+        Err(e) if e.code == "sealed" => return fail(StatusCode::LOCKED),
+        Err(_) => return fail(StatusCode::NOT_FOUND),
+    };
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let mime = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "bmp" => "image/bmp",
+        "svg" => "image/svg+xml",
+        _ => "application/octet-stream",
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("Content-Type", mime)
+        .header("Cache-Control", "no-store")
+        .header("X-Content-Type-Options", "nosniff")
+        .body(bytes)
+        .unwrap()
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
 }
 
 #[tauri::command]
@@ -702,6 +851,12 @@ pub fn run() {
     let instance = format!("{}-{}-{}", storage::hostname(), std::process::id(), storage::now_ms());
 
     tauri::Builder::default()
+        .register_uri_scheme_protocol("hubfile", |ctx, request| {
+            let path = request.uri().path().to_string();
+            let r = serve_file(ctx.app_handle(), &path);
+            let (parts, body) = r.into_parts();
+            tauri::http::Response::from_parts(parts, std::borrow::Cow::Owned(body))
+        })
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             show_window(app, "main");
             if let Some(route) = argv.iter().find_map(|a| a.strip_prefix("--open=")) {
@@ -796,6 +951,15 @@ pub fn run() {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
+            vault_status,
+            vault_enable,
+            vault_unlock,
+            vault_recover,
+            vault_change_password,
+            vault_new_recovery,
+            vault_lock,
+            vault_forget_device,
+            vault_remember,
             get_app_info,
             open_data_dir,
             pick_folder,

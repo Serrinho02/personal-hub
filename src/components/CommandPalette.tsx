@@ -1,9 +1,8 @@
 import clsx from "clsx";
-import { Network, Shapes, CalendarPlus, CheckSquare, FileText, FolderKanban, FolderPlus, Inbox, NotebookPen, PanelRightOpen, Search, Sparkles, SquarePlus, Archive, CalendarDays, StickyNote } from "lucide-react";
+import { Archive, CalendarDays, CheckSquare, FileText, FolderKanban, FolderPlus, Inbox, ListChecks, Lock, Network, NotebookPen, PanelRightOpen, Search, Settings, Shapes, SquarePlus, StickyNote, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { todayISO } from "../core/dates";
-import { blankEvent, blankProject } from "../core/model";
+import { blankProject } from "../core/model";
 import { searchAll, norm, type SearchResult } from "../core/search";
 import { asHubError, backend } from "../lib/backend";
 import { list, useHub } from "../store/hub";
@@ -54,11 +53,10 @@ export function CommandPalette() {
           if (t) openEditor({ collection: "tasks", id: t.id });
         },
       },
-      { id: "new-event", label: "Nuovo evento", icon: <CalendarPlus size={15} />, run: () => useUi.getState().setEventDraft(blankEvent({ start: `${todayISO()}T09:00`, end: `${todayISO()}T10:00` })) },
       { id: "new-project", label: "Nuovo progetto", icon: <FolderPlus size={15} />, run: () => useUi.getState().setProjectDraft(blankProject()) },
       {
         id: "new-note",
-        label: "Nuova nota",
+        label: "Nuovo appunto",
         icon: <NotebookPen size={15} />,
         run: async () => {
           const n = await useHub.getState().addNote({ title: "" });
@@ -74,7 +72,7 @@ export function CommandPalette() {
           if (d) navigate({ page: "diagram", id: d.id });
         },
       },
-      { id: "briefing", label: "Mostra il Morning Briefing", icon: <Sparkles size={15} />, run: () => useUi.getState().setBriefing(true) },
+      ...(useHub.getState().vault?.encrypted ? [{ id: "lock", label: "Blocca ora (serve la password)", icon: <Lock size={15} />, run: () => useHub.getState().lockVault() }] : []),
       ...(backend().isDesktop
         ? [
             { id: "widget", label: "Apri il widget", icon: <PanelRightOpen size={15} />, run: () => backend().windowShow("widget") },
@@ -94,19 +92,12 @@ export function CommandPalette() {
             },
           ]
         : []),
-      go("today", "Oggi", <Search size={15} />),
-      go("inbox", "Inbox", <Inbox size={15} />),
-      go("upcoming", "Prossimi 7 giorni", <Search size={15} />),
-      go("calendar", "Calendario", <CalendarDays size={15} />),
-      go("tasks", "Tutte le attività", <CheckSquare size={15} />),
-      go("waiting", "In attesa", <Search size={15} />),
-      go("projects", "Progetti", <FolderKanban size={15} />),
-      go("notes", "Note", <NotebookPen size={15} />),
+      go("tasks", "Attività", <ListChecks size={15} />),
+      go("notes", "Appunti", <NotebookPen size={15} />),
       go("diagrams", "Diagrammi", <Network size={15} />),
-      go("review", "Revisione settimanale", <Search size={15} />),
-      go("stats", "Statistiche", <Search size={15} />),
-      go("trash", "Cestino", <Search size={15} />),
-      go("settings", "Impostazioni", <Search size={15} />),
+      go("projects", "Progetti", <FolderKanban size={15} />),
+      go("trash", "Cestino", <Trash2 size={15} />),
+      go("settings", "Impostazioni", <Settings size={15} />),
     ];
   }, [navigate, openEditor]);
 
@@ -114,10 +105,10 @@ export function CommandPalette() {
     const term = norm(q.trim());
     const cmds = term ? commands.filter((c) => norm(c.label).includes(term)) : commands.slice(0, 6);
     const found = q.trim()
-      ? searchAll(q, { tasks: list(data.tasks), projects: list(data.projects), notes: list(data.notes), events: list(data.events), inbox: list(data.inbox), diagrams: list(data.diagrams) }, 30)
+      ? searchAll(q, { tasks: list(data.tasks), projects: list(data.projects), notes: list(data.notes), events: [], inbox: [], diagrams: list(data.diagrams) }, 30)
       : [];
     return [...found.map((r) => ({ type: "result" as const, r })), ...cmds.map((c) => ({ type: "command" as const, c }))];
-  }, [q, commands, data.tasks, data.projects, data.notes, data.events, data.inbox, data.diagrams]);
+  }, [q, commands, data.tasks, data.projects, data.notes, data.diagrams]);
 
   const run = (i: number) => {
     const item = results[i];
@@ -128,15 +119,14 @@ export function CommandPalette() {
     if (r.kind === "task") openEditor({ collection: "tasks", id: r.id });
     else if (r.kind === "project") navigate({ page: "project", id: r.id });
     else if (r.kind === "note") navigate({ page: "notes", id: r.id });
-    else if (r.kind === "inbox") navigate({ page: "inbox" });
+    else if (r.kind === "inbox") navigate({ page: "tasks" });
     else if (r.kind === "diagram") navigate({ page: "diagram", id: r.id });
-    else if (r.kind === "event") useUi.getState().openEditor({ collection: "events", id: r.id });
   };
 
   if (!open) return null;
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/30 pt-[12vh]" onMouseDown={() => setPalette(false)}>
-      <div className="anim-fade w-[620px] overflow-hidden rounded-xl border border-line bg-panel shadow-2xl" onMouseDown={(e) => e.stopPropagation()}>
+      <div className="anim-fade w-[640px] overflow-hidden rounded-2xl border border-line bg-panel shadow-2xl" onMouseDown={(e) => e.stopPropagation()}>
         <div className="flex items-center gap-2 border-b border-line px-4">
           <Search size={16} className="text-muted" />
           <input
@@ -156,7 +146,7 @@ export function CommandPalette() {
               } else if (e.key === "Enter") run(sel);
               else if (e.key === "Escape") setPalette(false);
             }}
-            placeholder="Cerca attività, progetti, note, eventi… o un comando"
+            placeholder="Cerca attività, appunti, diagrammi, progetti… o un comando"
             className="h-12 flex-1 bg-transparent text-[15px] outline-none placeholder:text-faint"
           />
         </div>

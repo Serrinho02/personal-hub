@@ -56,11 +56,28 @@ export interface ChangeEvent {
   origin: string;
 }
 
+export interface VaultStatus {
+  encrypted: boolean;
+  unlocked: boolean;
+  remembered: boolean;
+  rememberSupported: boolean;
+}
+
 export interface Backend {
   isDesktop: boolean;
   label: string;
   getAppInfo(): Promise<AppInfo>;
-  openDataDir(path: string, force: boolean): Promise<{ opened: boolean; lockedBy: LockInfo | null }>;
+  openDataDir(path: string, force: boolean): Promise<{ opened: boolean; lockedBy: LockInfo | null; sealed: boolean }>;
+  vaultStatus(): Promise<VaultStatus>;
+  /** Attiva la cifratura: restituisce il codice di recupero da conservare. */
+  vaultEnable(password: string, remember: boolean): Promise<{ recoveryCode: string; converted: number }>;
+  vaultUnlock(password: string, remember: boolean): Promise<void>;
+  vaultRecover(code: string, newPassword: string): Promise<void>;
+  vaultChangePassword(oldPassword: string, newPassword: string): Promise<void>;
+  vaultNewRecovery(): Promise<string>;
+  vaultLock(): Promise<void>;
+  vaultForgetDevice(): Promise<void>;
+  vaultRemember(password: string): Promise<void>;
   pickFolder(): Promise<string | null>;
   loadAll(): Promise<LoadResult>;
   writeItem(collection: Collection, id: string, item: unknown, expectedRev: number | null): Promise<void>;
@@ -113,7 +130,7 @@ export function asHubError(e: unknown): HubError {
 
 async function createTauriBackend(): Promise<Backend> {
   const { invoke, convertFileSrc } = await import("@tauri-apps/api/core");
-  let dataDir = "";
+
   const { listen } = await import("@tauri-apps/api/event");
   const { getCurrentWindow } = await import("@tauri-apps/api/window");
   const win = getCurrentWindow();
@@ -123,14 +140,23 @@ async function createTauriBackend(): Promise<Backend> {
     label: win.label,
     getAppInfo: async () => {
       const info = await call<AppInfo>("get_app_info");
-      dataDir = info.dataDir ?? "";
+
       return info;
     },
     openDataDir: async (path, force) => {
-      const res = await call<{ opened: boolean; lockedBy: LockInfo | null }>("open_data_dir", { path, force });
-      if (res.opened) dataDir = path;
+      const res = await call<{ opened: boolean; lockedBy: LockInfo | null; sealed: boolean }>("open_data_dir", { path, force });
+
       return res;
     },
+    vaultStatus: () => call("vault_status"),
+    vaultEnable: (password, remember) => call("vault_enable", { password, remember }),
+    vaultUnlock: (password, remember) => call("vault_unlock", { password, remember }),
+    vaultRecover: (code, newPassword) => call("vault_recover", { code, newPassword }),
+    vaultChangePassword: (oldPassword, newPassword) => call("vault_change_password", { oldPassword, newPassword }),
+    vaultNewRecovery: () => call("vault_new_recovery"),
+    vaultLock: () => call("vault_lock"),
+    vaultForgetDevice: () => call("vault_forget_device"),
+    vaultRemember: (password) => call("vault_remember", { password }),
     pickFolder: () => call("pick_folder"),
     loadAll: () => call("load_all"),
     writeItem: (collection, id, item, expectedRev) => call("write_item", { collection, id, item, expectedRev }),
@@ -147,11 +173,8 @@ async function createTauriBackend(): Promise<Backend> {
     openAttachment: (path) => call("open_attachment", { path }),
     removeAttachment: (path) => call("remove_attachment", { path }),
     saveImage: (ownerId, fileName, dataBase64) => call("save_image", { ownerId, fileName, dataBase64 }),
-    assetUrl: (ref) => {
-      if (!ref.startsWith("attachments/") || !dataDir) return ref;
-      const sep = dataDir.includes("\\") ? "\\" : "/";
-      return convertFileSrc(dataDir.replace(/[\\/]+$/, "") + sep + ref.split("/").join(sep));
-    },
+    // le immagini passano dal core (protocollo hubfile), che le decifra se la cartella è protetta
+    assetUrl: (ref) => (ref.startsWith("attachments/") ? convertFileSrc(ref, "hubfile") : ref),
     exportText: (fileName, content) => call("export_text", { fileName, content }),
     writePreview: (ownerId, dataBase64) => call("write_preview", { ownerId, dataBase64 }),
     exportBinary: (fileName, dataBase64, ext, label) => call("export_binary", { fileName, dataBase64, ext, label }),
@@ -182,7 +205,7 @@ async function createTauriBackend(): Promise<Backend> {
 function createMemoryBackend(): Backend {
   const KEY = "personal-hub-preview";
   const label = new URLSearchParams(location.search).get("window") ?? "main";
-  type Db = { dataDir: string | null; data: Record<string, Record<string, Record<string, unknown>>>; trash: { collection: Collection; item: Record<string, unknown> }[]; settings: unknown };
+  type Db = { dataDir: string | null; data: Record<string, Record<string, Record<string, unknown>>>; trash: { collection: Collection; item: Record<string, unknown> }[]; settings: unknown; vault?: { password: string; recovery: string } };
   const load = (): Db => {
     try {
       const raw = localStorage.getItem(KEY);
@@ -209,6 +232,10 @@ function createMemoryBackend(): Backend {
     throw { code: "unsupported", message: "Disponibile solo nell'app desktop" } satisfies HubError;
   };
   const backups: { name: string; snapshot: string; createdMs: number }[] = [];
+  // cifratura simulata: nell'anteprima serve solo a provare le schermate
+  let unlocked = false;
+  const sealedErr = { code: "sealed", message: "I dati sono cifrati: sblocca Personal Hub con la password" } satisfies HubError;
+  const isSealed = () => !!db.vault && !unlocked;
   return {
     isDesktop: false,
     label,
@@ -216,11 +243,52 @@ function createMemoryBackend(): Backend {
     openDataDir: async (path) => {
       db.dataDir = path;
       save();
-      return { opened: true, lockedBy: null };
+      return { opened: true, lockedBy: null, sealed: isSealed() };
     },
+    vaultStatus: async () => ({ encrypted: !!db.vault, unlocked: !!db.vault && unlocked, remembered: false, rememberSupported: false }),
+    vaultEnable: async (password) => {
+      if (password.length < 8) throw { code: "weak_password", message: "La password deve avere almeno 8 caratteri" } satisfies HubError;
+      const recovery = "ANTE-PRIM-A123-4567-89AB-CDEF";
+      db.vault = { password, recovery };
+      unlocked = true;
+      save();
+      emit("hub://vault", null);
+      return { recoveryCode: recovery, converted: Object.values(db.data).reduce((n, c) => n + Object.keys(c).length, 0) };
+    },
+    vaultUnlock: async (password) => {
+      if (!db.vault || password !== db.vault.password) throw { code: "wrong_password", message: "Password errata" } satisfies HubError;
+      unlocked = true;
+      emit("hub://reloaded", null);
+    },
+    vaultRecover: async (code, newPassword) => {
+      if (!db.vault || code.replace(/[^a-z0-9]/gi, "").toUpperCase() !== db.vault.recovery.replace(/-/g, "")) throw { code: "wrong_code", message: "Codice di recupero errato" } satisfies HubError;
+      db.vault.password = newPassword;
+      unlocked = true;
+      save();
+      emit("hub://reloaded", null);
+    },
+    vaultChangePassword: async (oldPassword, newPassword) => {
+      if (!db.vault || oldPassword !== db.vault.password) throw { code: "wrong_password", message: "Password attuale errata" } satisfies HubError;
+      if (newPassword.length < 8) throw { code: "weak_password", message: "La password deve avere almeno 8 caratteri" } satisfies HubError;
+      db.vault.password = newPassword;
+      save();
+    },
+    vaultNewRecovery: async () => {
+      if (!db.vault) throw sealedErr;
+      db.vault.recovery = "NUOV-OCOD-ICE1-2345-6789-ABCD";
+      save();
+      return db.vault.recovery;
+    },
+    vaultLock: async () => {
+      unlocked = false;
+      emit("hub://sealed", null);
+    },
+    vaultForgetDevice: async () => {},
+    vaultRemember: unsupported,
     pickFolder: async () => "C:\\Users\\Nicola\\OneDrive\\PersonalHub",
     loadAll: async () => {
       db = load();
+      if (isSealed()) throw sealedErr;
       const collections = Object.fromEntries(Object.entries(db.data).map(([k, v]) => [k, Object.values(v)])) as LoadResult["collections"];
       return { collections, settings: db.settings, issues: [] };
     },

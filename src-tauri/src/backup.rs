@@ -131,12 +131,14 @@ fn check_backup_name(name: &str) -> HubResult<()> {
 pub fn restore_backup(root: &Path, name: &str) -> HubResult<String> {
     check_backup_name(name)?;
     let src = backups_dir(root).join(name);
-    let file = File::open(&src)?;
-    let mut archive = zip::ZipArchive::new(file).map_err(|e| HubError::new("zip", format!("Backup illeggibile: {e}")))?;
+    // i backup creati prima dell'attivazione della cifratura sono cifrati per intero
+    let bytes = crate::vault::open(fs::read(&src)?)?;
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(|e| HubError::new("zip", format!("Backup illeggibile: {e}")))?;
     // Verifica che l'archivio sia un backup dell'app prima di toccare i dati
     if archive.by_name("hub.json").is_err() {
         return Err(HubError::new("invalid", "Il file non è un backup di Personal Hub"));
     }
+    let current_header = crate::vault::header(root);
     let safety = create_backup(root, "pre-ripristino")?;
     for d in ["tasks", "projects", "events", "notes", "inbox", "diagrams", "settings", "attachments", "trash", "conflicts"] {
         let p = root.join(d);
@@ -160,7 +162,29 @@ pub fn restore_backup(root: &Path, name: &str) -> HubResult<String> {
         crate::storage::atomic_write(&out, &buf)?;
     }
     crate::storage::ensure_structure(root)?;
+    // un backup di prima della cifratura non deve riportare i dati in chiaro
+    if let Some(h) = current_header {
+        if crate::vault::header(root).is_none() {
+            crate::vault::put_header(root, h)?;
+            crate::storage::encrypt_all(root)?;
+        }
+    }
+    crate::vault::on_open(root);
     Ok(safety)
+}
+
+/// Cifra i backup rimasti in chiaro (creati prima dell'attivazione della cifratura).
+pub fn seal_plain_backups(root: &Path) -> HubResult<u32> {
+    let mut n = 0;
+    for b in list_backups(root)? {
+        let p = backups_dir(root).join(&b.name);
+        let raw = fs::read(&p)?;
+        if !crate::vault::is_encrypted_bytes(&raw) {
+            crate::storage::atomic_write(&p, &crate::vault::seal(&raw)?)?;
+            n += 1;
+        }
+    }
+    Ok(n)
 }
 
 /// Copia un backup in un percorso scelto dall'utente.

@@ -198,6 +198,7 @@ export function defaultSettings(): Settings {
     },
     shortcut: "Ctrl+Alt+Space",
     staleDays: 14,
+    customDevices: [],
   };
 }
 
@@ -235,6 +236,13 @@ export function normalizeSettings(raw: unknown): Settings {
     lastOverdueNotice: optStr(r.lastOverdueNotice),
     lastWeeklySummary: optStr(r.lastWeeklySummary),
     notepadNoteId: optStr(r.notepadNoteId),
+    userName: typeof r.userName === "string" ? r.userName : "Nicola",
+    encryptionPromptDismissed: r.encryptionPromptDismissed === true,
+    customDevices: Array.isArray(r.customDevices)
+      ? (r.customDevices as Record<string, unknown>[])
+          .filter((d) => d && typeof d.id === "string" && typeof d.label === "string")
+          .map((d) => ({ id: String(d.id), label: String(d.label), vendor: optStr(d.vendor), color: typeof d.color === "string" ? d.color : "#64748b", image: typeof d.image === "string" && d.image.startsWith("data:image/") ? d.image : undefined, icon: optStr(d.icon) }))
+      : [],
   };
 }
 

@@ -1,9 +1,14 @@
 import { BaseEdge, EdgeLabelRenderer, getBezierPath, getSmoothStepPath, getStraightPath, Handle, NodeResizer, Position, type Edge, type EdgeProps, type Node, type NodeProps } from "@xyflow/react";
 import clsx from "clsx";
 import { memo } from "react";
-import { DEVICES, type DeviceKind, type ShapeKind } from "./catalog";
+import { Server } from "lucide-react";
+import { deviceDef, ICON_CHOICES, type ShapeKind } from "./catalog";
 
-export type DeviceData = { kind: DeviceKind; label: string; sub?: string; color?: string };
+/** kind = chiave del catalogo, oppure "custom" con immagine importata o icona della raccolta. */
+export type DeviceData = { kind: string; label: string; sub?: string; color?: string; image?: string; icon?: string };
+
+export const deviceColor = (d: DeviceData) => d.color ?? deviceDef(d.kind)?.color ?? "#64748b";
+export const deviceIcon = (d: DeviceData) => deviceDef(d.kind)?.icon ?? (d.icon ? ICON_CHOICES[d.icon] : undefined) ?? Server;
 export type ShapeData = { shape: ShapeKind; label: string; color?: string };
 export type ZoneData = { label: string; color: string };
 export type NoteData = { label: string };
@@ -31,16 +36,15 @@ function Handles({ bottom = true }: { bottom?: boolean }) {
 }
 
 export const DeviceNodeView = memo(function DeviceNodeView({ data, selected }: NodeProps<DeviceNode>) {
-  const def = DEVICES[data.kind] ?? DEVICES.server;
-  const color = data.color ?? def.color;
-  const Icon = def.icon;
+  const color = deviceColor(data);
+  const Icon = deviceIcon(data);
   return (
     <div className="relative flex w-[124px] flex-col items-center gap-1.5 pb-1">
       <div
         className={clsx("relative flex h-[58px] w-[58px] items-center justify-center rounded-2xl border shadow-[0_1px_2px_rgba(0,0,0,.06),0_4px_12px_-4px_rgba(0,0,0,.12)] transition-shadow", selected && "ring-2 ring-offset-2 ring-offset-[var(--panel)]")}
-        style={{ background: `linear-gradient(160deg, ${tint(color, 16)}, ${tint(color, 7)})`, borderColor: tint(color, 38), color, ["--tw-ring-color" as string]: color }}
+        style={{ background: data.image ? "#ffffff" : `linear-gradient(160deg, ${tint(color, 16)}, ${tint(color, 7)})`, borderColor: tint(color, 38), color, ["--tw-ring-color" as string]: color }}
       >
-        <Icon size={27} strokeWidth={1.7} />
+        {data.image ? <img src={data.image} alt="" draggable={false} className="pointer-events-none h-[42px] w-[42px] object-contain" /> : <Icon size={27} strokeWidth={1.7} />}
         <Handles bottom={false} />
       </div>
       <div className="hub-halo max-w-[124px] text-center text-[12px] font-semibold leading-tight text-text">{data.label}</div>

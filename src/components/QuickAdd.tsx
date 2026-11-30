@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { CornerDownLeft, Inbox, Plus } from "lucide-react";
+import { CornerDownLeft, Plus } from "lucide-react";
 import { useMemo, useRef, useState } from "react";
 import { formatWhen } from "../core/dates";
 import { parseCapture, parsedDue, type ParsedCapture } from "../core/parser";
@@ -8,7 +8,6 @@ import type { Task } from "../core/types";
 import { useHub } from "../store/hub";
 import { toast, useUi } from "../store/ui";
 import { useParseContext } from "./hooks";
-import { Kbd } from "./ui";
 
 const TOKEN_COLORS: Record<string, string> = {
   date: "#f59e0b",
@@ -48,10 +47,7 @@ export function ParsedPreview({ parsed, mode }: { parsed: ParsedCapture; mode: "
   for (const t of parsed.tokens) if (!["date", "time", "recurrence"].includes(t.kind)) chips.push({ label: t.label, color: TOKEN_COLORS[t.kind] });
   return (
     <div className="flex flex-wrap items-center gap-1 text-[11.5px]">
-      <span className={clsx("mr-1 inline-flex items-center gap-1 font-medium", mode === "task" ? "text-accent" : "text-muted")}>
-        {mode === "task" ? <Plus size={12} /> : <Inbox size={12} />}
-        {mode === "task" ? "Attività" : "Inbox"}
-      </span>
+      {mode === "inbox" && <span className="mr-1 font-medium text-muted">Appunto</span>}
       {parsed.title && <span className="mr-1 max-w-[260px] truncate text-text">«{parsed.title}»</span>}
       {chips.map((c, i) => (
         <span key={i} className="rounded px-1.5 py-px font-medium" style={{ color: c.color, background: `color-mix(in srgb, ${c.color} 13%, transparent)` }}>
@@ -62,62 +58,46 @@ export function ParsedPreview({ parsed, mode }: { parsed: ParsedCapture; mode: "
   );
 }
 
-/**
- * Campo di cattura rapida. In modalità "auto": se il testo contiene una data o un orario
- * crea un'attività, altrimenti lo mette nell'Inbox. Ctrl+Invio forza attività, Maiusc+Invio forza Inbox.
- */
+/** Campo unico per creare attività: Invio aggiunge, il testo viene interpretato (date, ore, !priorità, #progetto). */
 export function QuickAdd({
-  mode = "auto",
   defaults,
-  source = "manual",
-  placeholder = "Aggiungi… es. «Inviare report a Pietro venerdì alle 10 #OOBM !alta»",
+  placeholder = "Cosa devi fare?  es. «chiamare Marco domani alle 10 !alta #OBM»",
   autoFocus,
   onCreated,
   className,
   big,
+  inputRef: externalRef,
 }: {
-  mode?: "auto" | "task" | "inbox";
   defaults?: Partial<Task>;
-  source?: "manual" | "capture" | "widget";
   placeholder?: string;
   autoFocus?: boolean;
-  onCreated?: (kind: "task" | "inbox") => void;
+  onCreated?: (t: Task) => void;
   className?: string;
   big?: boolean;
+  inputRef?: React.RefObject<HTMLInputElement | null>;
 }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const ctx = useParseContext();
   const addTask = useHub((s) => s.addTask);
-  const addInbox = useHub((s) => s.addInbox);
   const openEditor = useUi((s) => s.openEditor);
-  const inputRef = useRef<HTMLInputElement>(null);
+  const ownRef = useRef<HTMLInputElement>(null);
+  const inputRef = externalRef ?? ownRef;
   const parsed = useMemo(() => (text.trim() ? parseCapture(text, { ...ctx, today: new Date() }) : null), [text, ctx]);
-  const autoKind = (p: ParsedCapture | null): "task" | "inbox" => (mode === "task" ? "task" : mode === "inbox" ? "inbox" : p && (p.date || p.projectId || p.priority) ? "task" : "inbox");
 
-  const submit = async (force?: "task" | "inbox") => {
+  const submit = async () => {
     if (!parsed || busy) return;
-    const kind = force ?? autoKind(parsed);
+    if (!parsed.title) {
+      toast("warning", "Scrivi anche cosa devi fare");
+      return;
+    }
     setBusy(true);
     try {
-      if (kind === "task") {
-        if (!parsed.title) {
-          toast("warning", "Scrivi anche cosa devi fare");
-          return;
-        }
-        const t = await addTask(taskFromParsed(parsed, defaults));
-        if (t) {
-          toast("success", `Aggiunta: ${t.title}${t.due ? " · " + formatWhen(t.due) : ""}`, source === "manual" ? { label: "Apri", run: () => openEditor({ collection: "tasks", id: t.id }) } : undefined);
-          setText("");
-          onCreated?.("task");
-        }
-      } else {
-        const item = await addInbox(text.trim(), source);
-        if (item) {
-          toast("success", "Salvato nell'Inbox");
-          setText("");
-          onCreated?.("inbox");
-        }
+      const t = await addTask(taskFromParsed(parsed, defaults));
+      if (t) {
+        setText("");
+        onCreated?.(t);
+        if (t.due) toast("success", `${t.title} · ${formatWhen(t.due)}`, { label: "Apri", run: () => openEditor({ collection: "tasks", id: t.id }) });
       }
     } finally {
       setBusy(false);
@@ -126,9 +106,11 @@ export function QuickAdd({
   };
 
   return (
-    <div className={clsx("rounded-xl border border-line bg-panel transition-shadow focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/15", className)}>
-      <div className="flex items-center gap-2 px-3">
-        <Plus size={big ? 18 : 16} className="shrink-0 text-accent" />
+    <div className={clsx("hero-input rounded-2xl", className)}>
+      <div className={clsx("flex items-center gap-3", big ? "px-4" : "px-3")}>
+        <span className={clsx("grad flex shrink-0 items-center justify-center rounded-full text-white", big ? "h-7 w-7" : "h-5 w-5")}>
+          <Plus size={big ? 16 : 13} strokeWidth={2.6} />
+        </span>
         <input
           ref={inputRef}
           autoFocus={autoFocus}
@@ -137,26 +119,23 @@ export function QuickAdd({
           onKeyDown={(e) => {
             if (e.key === "Enter") {
               e.preventDefault();
-              submit(e.ctrlKey ? "task" : e.shiftKey ? "inbox" : undefined);
+              submit();
             }
-            if (e.key === "Escape") setText("");
+            if (e.key === "Escape") (e.target as HTMLInputElement).value ? setText("") : (e.target as HTMLInputElement).blur();
           }}
           placeholder={placeholder}
-          className={clsx("min-w-0 flex-1 bg-transparent outline-none placeholder:text-faint", big ? "h-12 text-[16px]" : "h-10 text-[13.5px]")}
-          aria-label="Cattura rapida"
+          className={clsx("min-w-0 flex-1 bg-transparent outline-none placeholder:text-faint", big ? "h-14 text-[16.5px]" : "h-10 text-[13.5px]")}
+          aria-label="Nuova attività"
         />
         {text && (
-          <button type="button" onClick={() => submit()} className="flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] text-muted hover:bg-hover" title="Salva (Invio)">
-            <CornerDownLeft size={13} />
+          <button type="button" onClick={() => submit()} className="flex items-center gap-1 rounded-lg bg-panel-2 px-2 py-1 text-[11.5px] font-medium text-muted hover:text-text" title="Aggiungi (Invio)">
+            <CornerDownLeft size={13} /> Invio
           </button>
         )}
       </div>
-      {parsed && (
-        <div className="flex items-center justify-between gap-2 border-t border-line px-3 py-1.5">
-          <ParsedPreview parsed={parsed} mode={autoKind(parsed)} />
-          <div className="hidden shrink-0 items-center gap-1 text-[10.5px] text-faint sm:flex">
-            <Kbd>Ctrl</Kbd>+<Kbd>Invio</Kbd> attività · <Kbd>Maiusc</Kbd>+<Kbd>Invio</Kbd> Inbox
-          </div>
+      {parsed && parsed.tokens.length > 0 && (
+        <div className={clsx("border-t border-line py-2", big ? "px-4" : "px-3")}>
+          <ParsedPreview parsed={parsed} mode="task" />
         </div>
       )}
     </div>

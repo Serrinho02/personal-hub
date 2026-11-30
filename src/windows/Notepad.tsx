@@ -13,6 +13,7 @@ import type { Note, Task } from "../core/types";
 import { useBackendEvents, useTheme } from "../effects";
 import { backend } from "../lib/backend";
 import { useHub } from "../store/hub";
+import { ensureNotepadNote } from "../store/notepad";
 import { toast } from "../store/ui";
 
 type Tab = "notes" | "todo";
@@ -28,15 +29,8 @@ function useNotepadNote(): Note | undefined {
   const ready = useHub((s) => s.status === "ready");
   const id = useHub((s) => s.settings.notepadNoteId);
   const note = useHub((s) => (id ? s.notes[id] : undefined));
-  const creating = useRef(false);
   useEffect(() => {
-    if (!ready || note || creating.current) return;
-    creating.current = true;
-    (async () => {
-      const n = await useHub.getState().addNote({ title: "Blocco appunti", icon: "📝", pinned: true });
-      if (n) await useHub.getState().updateSettings({ notepadNoteId: n.id });
-      creating.current = false;
-    })();
+    if (ready && !note) ensureNotepadNote();
   }, [ready, note]);
   return note;
 }
@@ -193,14 +187,12 @@ export function NotepadApp() {
   };
   useEffect(() => {
     useHub.getState().boot();
-    const p = backend().on("hub://reloaded", () => useHub.getState().reload().catch(() => {}));
     const onKey = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.key === "1") (e.preventDefault(), setTab("notes"));
       if (e.ctrlKey && e.key === "2") (e.preventDefault(), setTab("todo"));
     };
     window.addEventListener("keydown", onKey);
     return () => {
-      p.then((u) => u());
       window.removeEventListener("keydown", onKey);
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -245,7 +237,11 @@ export function NotepadApp() {
           <X size={14} />
         </IconButton>
       </header>
-      {status !== "ready" ? (
+      {status === "sealed" ? (
+        <button type="button" onClick={() => backend().windowShow("main")} className="m-3 rounded-xl border border-line bg-panel p-4 text-[12.5px] text-muted hover:text-text">
+          Bloccato: apri Personal Hub per sbloccare
+        </button>
+      ) : status !== "ready" ? (
         <div className="p-4 text-center text-[12px] text-muted">Apri Personal Hub per scegliere la cartella dei dati.</div>
       ) : tab === "notes" ? (
         <NotesTab />

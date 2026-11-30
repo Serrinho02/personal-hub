@@ -6,8 +6,7 @@
 import { getBezierPath, getSmoothStepPath, getStraightPath, Position } from "@xyflow/react";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { DEVICES } from "./catalog";
-import type { HubEdge, HubNode } from "./nodes";
+import { deviceColor, deviceIcon, type DeviceData, type HubEdge, type HubNode } from "./nodes";
 
 const FONT = "Segoe UI, Inter, Helvetica, Arial, sans-serif";
 const MONO = "Cascadia Code, Consolas, monospace";
@@ -79,9 +78,9 @@ function handlePoint(n: HubNode, side: string | null | undefined): { x: number; 
   }
 }
 
-function iconSvg(kind: string, color: string, x: number, y: number) {
-  const def = DEVICES[kind as keyof typeof DEVICES] ?? DEVICES.server;
-  const markup = renderToStaticMarkup(createElement(def.icon, { size: 27, strokeWidth: 1.7, color }));
+function iconSvg(d: DeviceData, color: string, x: number, y: number) {
+  if (d.image) return `<image href="${esc(d.image)}" x="${x - 5.5}" y="${y - 5.5}" width="38" height="38" preserveAspectRatio="xMidYMid meet"/>`;
+  const markup = renderToStaticMarkup(createElement(deviceIcon(d), { size: 27, strokeWidth: 1.7, color }));
   return `<g transform="translate(${x},${y})">${markup}</g>`;
 }
 
@@ -103,15 +102,14 @@ function nodeSvg(n: HubNode): string {
     return `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="8" fill="#fef3c7" stroke="#fcd34d"/>` + lines.map((l, i) => `<text x="${x + 12}" y="${y + 22 + i * 17}" font-family="${FONT}" font-size="12.5" fill="#451a03">${esc(l)}</text>`).join("");
   }
   if (n.type === "device") {
-    const def = DEVICES[n.data.kind] ?? DEVICES.server;
-    const c = n.data.color ?? def.color;
+    const c = deviceColor(n.data);
     const tx = x + (w - 58) / 2;
     const label = wrap(n.data.label, 18);
     const sub = n.data.sub ? wrap(n.data.sub, 20) : [];
     return (
       `<rect x="${tx}" y="${y + 1.5}" width="58" height="58" rx="16" fill="#000" opacity="0.06"/>` +
-      `<rect x="${tx}" y="${y}" width="58" height="58" rx="16" fill="${tint(c, 12)}" stroke="${tint(c, 38)}"/>` +
-      iconSvg(n.data.kind, c, tx + 15.5, y + 15.5) +
+      `<rect x="${tx}" y="${y}" width="58" height="58" rx="16" fill="${n.data.image ? "#ffffff" : tint(c, 12)}" stroke="${tint(c, 38)}"/>` +
+      iconSvg(n.data, c, tx + 15.5, y + 15.5) +
       textBlock(label, x + w / 2, y + 58 + 18, { size: 12, weight: 600 }) +
       (sub.length ? textBlock(sub, x + w / 2, y + 58 + 18 + label.length * 15.6 + 1, { size: 10.5, color: MUTED, mono: true, lineHeight: 13 }) : "")
     );
@@ -159,10 +157,10 @@ function nodeSvg(n: HubNode): string {
   return shape + textBlock(lines, x + w / 2, top, { size: fs, weight: 500, lineHeight: lh });
 }
 
-function edgeSvg(e: HubEdge, byId: Map<string, HubNode>, markers: Set<string>): string {
+function edgeSvg(e: HubEdge, byId: Map<string, HubNode>, markers: Set<string>): { path: string; label: string } {
   const s = byId.get(e.source);
   const t = byId.get(e.target);
-  if (!s || !t) return "";
+  if (!s || !t) return { path: "", label: "" };
   const d = { path: "smooth", arrow: "none", ...(e.data ?? {}) } as NonNullable<HubEdge["data"]>;
   const a = handlePoint(s, e.sourceHandle);
   const b = handlePoint(t, e.targetHandle);
@@ -171,12 +169,13 @@ function edgeSvg(e: HubEdge, byId: Map<string, HubNode>, markers: Set<string>): 
   const color = d.color ?? "#64748b";
   const mid = `arrow-${color.replace("#", "")}`;
   if (d.arrow !== "none") markers.add(color);
-  let out = `<path d="${path}" fill="none" stroke="${color}" stroke-width="${d.width ?? 1.75}"${d.dashed || d.animated ? ' stroke-dasharray="6 5"' : ""}${d.arrow !== "none" ? ` marker-end="url(#${mid})"` : ""}${d.arrow === "both" ? ` marker-start="url(#${mid})"` : ""} stroke-linejoin="round"/>`;
+  const out = `<path d="${path}" fill="none" stroke="${color}" stroke-width="${d.width ?? 1.75}"${d.dashed || d.animated ? ' stroke-dasharray="6 5"' : ""}${d.arrow !== "none" ? ` marker-end="url(#${mid})"` : ""}${d.arrow === "both" ? ` marker-start="url(#${mid})"` : ""} stroke-linejoin="round"/>`;
+  let label = "";
   if (d.label) {
     const w = d.label.length * 6.4 + 18;
-    out += `<rect x="${lx - w / 2}" y="${ly - 10}" width="${w}" height="20" rx="10" fill="#ffffff" stroke="${tint(color, 40)}"/><text x="${lx}" y="${ly + 4}" text-anchor="middle" font-family="${FONT}" font-size="11" font-weight="500" fill="${TEXT}">${esc(d.label)}</text>`;
+    label = `<rect x="${lx - w / 2}" y="${ly - 10}" width="${w}" height="20" rx="10" fill="#ffffff" stroke="${tint(color, 40)}"/><text x="${lx}" y="${ly + 4}" text-anchor="middle" font-family="${FONT}" font-size="11" font-weight="500" fill="${TEXT}">${esc(d.label)}</text>`;
   }
-  return out;
+  return { path: out, label };
 }
 
 export function sceneToSvg(nodes: HubNode[], edges: HubEdge[], title?: string): { svg: string; width: number; height: number } {
@@ -199,7 +198,9 @@ export function sceneToSvg(nodes: HubNode[], edges: HubEdge[], title?: string): 
   const markers = new Set<string>();
   const zones = nodes.filter((n) => n.type === "zone");
   const others = nodes.filter((n) => n.type !== "zone");
-  const body = zones.map(nodeSvg).join("") + edges.map((e) => edgeSvg(e, byId, markers)).join("") + others.map(nodeSvg).join("");
+  const drawn = edges.map((e) => edgeSvg(e, byId, markers));
+  // ordine: zone, cavi, dispositivi, etichette dei cavi (sempre sopra a tutto)
+  const body = zones.map(nodeSvg).join("") + drawn.map((d) => d.path).join("") + others.map(nodeSvg).join("") + drawn.map((d) => d.label).join("");
   const defs = [...markers]
     .map((c) => `<marker id="arrow-${c.replace("#", "")}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${c}"/></marker>`)
     .join("");

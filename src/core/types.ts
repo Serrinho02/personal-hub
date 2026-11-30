@@ -199,8 +199,23 @@ export interface Settings {
   lastReview?: ISODate;
   lastOverdueNotice?: string;
   lastWeeklySummary?: ISODate;
+  /** L'utente ha rimandato l'invito a cifrare i dati. */
+  encryptionPromptDismissed?: boolean;
+  /** Nome mostrato nel saluto. */
+  userName?: string;
   /** Pagina delle note usata dal blocco appunti. */
   notepadNoteId?: string;
+  /** Dispositivi creati dall'utente per l'editor di diagrammi. */
+  customDevices: CustomDeviceDef[];
+}
+
+export interface CustomDeviceDef {
+  id: string;
+  label: string;
+  vendor?: string;
+  color: string;
+  image?: string;
+  icon?: string;
 }
 
 export type AnyItem = Task | Project | HubEvent | Note | InboxItem | Diagram;

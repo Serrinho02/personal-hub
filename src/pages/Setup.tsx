@@ -11,7 +11,7 @@ export function SetupScreen() {
   const [path, setPath] = useState(info?.suggestedDir ?? "");
   const [busy, setBusy] = useState(false);
   return (
-    <div className="flex h-full items-center justify-center p-8">
+    <div className="app-bg flex h-full items-center justify-center p-8">
       <Card className="anim-fade w-[600px] p-8">
         <div className="mb-4 flex h-11 w-11 items-center justify-center rounded-xl bg-accent text-white">
           <CheckCircle2 size={22} />
@@ -62,7 +62,7 @@ export function LockedScreen() {
   const openDir = useHub((s) => s.openDir);
   const minutes = lock ? Math.max(0, Math.round((Date.now() - lock.heartbeat) / 60000)) : 0;
   return (
-    <div className="flex h-full items-center justify-center p-8">
+    <div className="app-bg flex h-full items-center justify-center p-8">
       <Card className="anim-fade w-[560px] p-8">
         <Lock size={26} className="mb-3 text-warn" />
         <h1 className="text-[20px] font-semibold">Cartella aperta su un altro PC</h1>

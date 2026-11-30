@@ -33,6 +33,8 @@ export function useBackendEvents() {
     );
     unsubs.push(b.on("hub://reloaded", () => useHub.getState().reload().catch(() => {})));
     unsubs.push(b.on<LockInfo>("hub://lock-taken", (lock) => useHub.setState({ lockTaken: lock })));
+    unsubs.push(b.on("hub://sealed", () => useHub.getState().seal()));
+    unsubs.push(b.on("hub://vault", () => useHub.getState().refreshVault()));
     let last = Date.now();
     const onFocus = () => {
       if (Date.now() - last < 20_000 || useHub.getState().status !== "ready") return;
@@ -51,7 +53,6 @@ export function useBackendEvents() {
 export function useMainEffects() {
   const status = useHub((s) => s.status);
   const tasks = useHub((s) => s.tasks);
-  const events = useHub((s) => s.events);
   const settings = useHub((s) => s.settings);
 
   // Ricalcolo delle notifiche (debounce) e del tooltip della tray
@@ -60,7 +61,9 @@ export function useMainEffects() {
     const run = () => {
       const now = new Date();
       const t = list(useHub.getState().tasks);
-      const entries = buildSchedule(t, list(useHub.getState().events), useHub.getState().settings, now);
+      // niente briefing né riepilogo settimanale: restano solo i promemoria delle attività
+      const st = useHub.getState().settings;
+      const entries = buildSchedule(t, [], { ...st, notifications: { ...st.notifications, briefingEnabled: false, weeklySummary: false } }, now);
       backend().setSchedule(entries).catch(() => {});
       const overdue = t.filter((x) => isOverdue(x, now)).length;
       const today = t.filter((x) => x.status !== "done" && x.status !== "cancelled" && x.due?.slice(0, 10) === todayISO(now)).length;
@@ -74,7 +77,7 @@ export function useMainEffects() {
       clearTimeout(h);
       clearInterval(i);
     };
-  }, [status, tasks, events, settings]);
+  }, [status, tasks, settings]);
 
   // Avvio: promemoria persi, backup automatico, pulizia cestino, briefing
   useEffect(() => {
@@ -93,7 +96,6 @@ export function useMainEffects() {
     backup();
     b.purgeTrash(undefined, undefined, 30).catch(() => {});
     const i = setInterval(backup, 60 * 60_000);
-    if (s.settings.notifications.briefingEnabled && s.settings.lastBriefing !== todayISO() && new Date().getHours() >= 5) useUi.getState().setBriefing(true);
     return () => clearInterval(i);
   }, [status]);
 
@@ -105,13 +107,12 @@ export function useMainEffects() {
         const t = useHub.getState().tasks[id];
         if (t) await useHub.getState().updateTask(id, { reminders: t.reminders.map((r) => (r.id === remId ? { ...r, firedAt: nowLocal() } : r)) });
       }
-      if (kind === "brief" && useHub.getState().settings.lastBriefing !== todayISO()) useUi.getState().setBriefing(true);
     });
     const nav = backend().on<string>("hub://navigate", (route) => {
       const [page, id] = route.split(":");
       if (page === "task") useUi.getState().openEditor({ collection: "tasks", id });
-      else if (page === "event") useUi.getState().openEditor({ collection: "events", id });
-      else useUi.getState().navigate({ page: page as never, id: id || undefined });
+      else if (["tasks", "notes", "diagrams", "diagram", "projects", "project", "trash", "settings"].includes(page)) useUi.getState().navigate({ page: page as never, id: id || undefined });
+      else useUi.getState().navigate({ page: "tasks" });
     });
     return () => {
       p.then((u) => u());

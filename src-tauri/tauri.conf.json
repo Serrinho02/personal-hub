@@ -21,7 +21,8 @@
         "minWidth": 980,
         "minHeight": 620,
         "center": true,
-        "visible": false
+        "visible": false,
+        "dragDropEnabled": false
       },
       {
         "label": "widget",
@@ -36,7 +37,8 @@
         "skipTaskbar": true,
         "visible": false,
         "resizable": true,
-        "shadow": true
+        "shadow": true,
+        "dragDropEnabled": false
       },
       {
         "label": "capture",
@@ -50,7 +52,8 @@
         "visible": false,
         "resizable": false,
         "center": true,
-        "shadow": true
+        "shadow": true,
+        "dragDropEnabled": false
       },
       {
         "label": "notepad",
@@ -65,15 +68,12 @@
         "skipTaskbar": true,
         "visible": false,
         "resizable": true,
-        "shadow": true
+        "shadow": true,
+        "dragDropEnabled": false
       }
     ],
     "security": {
-      "csp": "default-src 'self'; img-src 'self' data: blob: asset: http://asset.localhost; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self'; worker-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost data: blob:",
-      "assetProtocol": {
-        "enable": true,
-        "scope": []
-      },
+      "csp": "default-src 'self'; img-src 'self' data: blob: hubfile: http://hubfile.localhost; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'self'; worker-src 'self' blob:; connect-src 'self' ipc: http://ipc.localhost data: blob:",
       "dangerousDisableAssetCspModification": [
         "style-src"
       ]

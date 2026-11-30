@@ -73,11 +73,12 @@ export function Select({ className, children, ...props }: SelectHTMLAttributes<H
 
 export function Field({ label, children, hint, className }: { label: string; children: ReactNode; hint?: string; className?: string }) {
   return (
-    <label className={clsx("flex flex-col gap-1", className)}>
+    // un gruppo, non un <label>: con più pulsanti dentro, un clic sull'intestazione premerebbe il primo
+    <div role="group" aria-label={label} className={clsx("flex flex-col gap-1", className)}>
       <span className="text-[11px] font-semibold uppercase tracking-wide text-muted">{label}</span>
       {children}
       {hint && <span className="text-[11px] text-faint">{hint}</span>}
-    </label>
+    </div>
   );
 }
 

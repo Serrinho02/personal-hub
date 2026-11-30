@@ -505,15 +505,34 @@ export function NotesWorkspace({ projectId, selectedId, onSelect }: { projectId?
 export function NotesPage() {
   const routeId = useUi((s) => (s.route.page === "notes" ? s.route.id : undefined));
   const navigate = useUi((s) => s.navigate);
+  const notes = useHub((s) => s.notes);
+  const notepadId = useHub((s) => s.settings.notepadNoteId);
+  const addNote = useHub((s) => s.addNote);
+  // senza una pagina scelta si apre l'ultima modificata: gli appunti sono subito lì
+  const fallback = useMemo(() => {
+    const all = list(notes).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return all[0]?.id ?? (notepadId && notes[notepadId] ? notepadId : undefined);
+  }, [notes, notepadId]);
+  const selected = routeId ?? fallback;
   return (
     <div className="flex h-full flex-col">
-      <div className="flex items-center gap-2 border-b border-line px-6 py-3">
-        <NotebookPen size={18} className="text-accent" />
-        <h1 className="text-[16px] font-semibold">Note</h1>
-        <span className="text-[12px] text-muted">pagine, appunti e documentazione</span>
+      <div className="flex items-center gap-3 px-10 pb-4 pt-8">
+        <div className="min-w-0 flex-1">
+          <h1 className="text-[28px] font-bold tracking-tight">Appunti</h1>
+          <div className="mt-0.5 text-[13.5px] text-muted">Tutti i tuoi appunti in un posto: pagine con titoli, checklist, tabelle e immagini incollate.</div>
+        </div>
+        <Button
+          variant="primary"
+          onClick={async () => {
+            const n = await addNote({ title: "", order: Date.now() });
+            if (n) navigate({ page: "notes", id: n.id });
+          }}
+        >
+          <Plus size={15} /> Nuovo appunto
+        </Button>
       </div>
-      <div className="min-h-0 flex-1">
-        <NotesWorkspace selectedId={routeId} onSelect={(id) => navigate({ page: "notes", id: id || undefined })} />
+      <div className="card mx-10 mb-8 min-h-0 flex-1 overflow-hidden">
+        <NotesWorkspace selectedId={selected} onSelect={(id) => navigate({ page: "notes", id: id || undefined })} />
       </div>
     </div>
   );

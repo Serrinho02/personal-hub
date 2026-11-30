@@ -1,22 +1,7 @@
 import { create } from "zustand";
-import type { Collection, HubEvent, Project } from "../core/types";
+import type { Collection, Project } from "../core/types";
 
-export type Page =
-  | "today"
-  | "inbox"
-  | "tasks"
-  | "upcoming"
-  | "waiting"
-  | "calendar"
-  | "projects"
-  | "project"
-  | "notes"
-  | "diagrams"
-  | "diagram"
-  | "review"
-  | "stats"
-  | "trash"
-  | "settings";
+export type Page = "tasks" | "notes" | "diagrams" | "diagram" | "projects" | "project" | "trash" | "settings";
 
 export interface Route {
   page: Page;
@@ -47,17 +32,13 @@ interface UiState {
   route: Route;
   editor: EditorTarget | null;
   paletteOpen: boolean;
-  briefingOpen: boolean;
   toasts: Toast[];
   confirmReq: ConfirmRequest | null;
-  eventDraft: HubEvent | null;
   projectDraft: Project | null;
-  setEventDraft(e: HubEvent | null): void;
   setProjectDraft(p: Project | null): void;
   navigate(route: Route): void;
   openEditor(target: EditorTarget | null): void;
   setPalette(open: boolean): void;
-  setBriefing(open: boolean): void;
   toast(kind: Toast["kind"], message: string, action?: Toast["action"]): void;
   dismiss(id: number): void;
   confirm(req: Omit<ConfirmRequest, "resolve">): Promise<boolean>;
@@ -66,20 +47,16 @@ interface UiState {
 let toastSeq = 1;
 
 export const useUi = create<UiState>((set, get) => ({
-  route: { page: "today" },
+  route: { page: "tasks" },
   editor: null,
   paletteOpen: false,
-  briefingOpen: false,
   toasts: [],
   confirmReq: null,
-  eventDraft: null,
   projectDraft: null,
-  setEventDraft: (eventDraft) => set({ eventDraft }),
   setProjectDraft: (projectDraft) => set({ projectDraft }),
   navigate: (route) => set({ route, paletteOpen: false }),
   openEditor: (editor) => set({ editor }),
   setPalette: (paletteOpen) => set({ paletteOpen }),
-  setBriefing: (briefingOpen) => set({ briefingOpen }),
   toast: (kind, message, action) => {
     const id = toastSeq++;
     set((s) => ({ toasts: [...s.toasts.slice(-3), { id, kind, message, action }] }));

@@ -1,17 +1,15 @@
 import clsx from "clsx";
-import { Bell, Copy, ExternalLink, FileText, Link2, ListTree, Paperclip, Plus, Trash2, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
-import { addMinutesDT, datePart, formatWhen, nowLocal, timePart, toLocalDT, todayISO } from "../core/dates";
+import { Bell, Copy, FileText, Plus, Trash2, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { addDaysISO, datePart, formatWhen, nowLocal, timePart, toLocalDT, todayISO } from "../core/dates";
 import { newId } from "../core/ids";
 import { blankTask } from "../core/model";
 import { reminderTime } from "../core/schedule";
-import { PRIORITY_LABEL, STATUS_LABEL } from "../core/selectors";
+import { PRIORITY_LABEL } from "../core/selectors";
 import type { Reminder, Task } from "../core/types";
-import { asHubError, backend } from "../lib/backend";
 import { list, useHub } from "../store/hub";
 import { toast, useUi } from "../store/ui";
 import { RecurrenceEditor } from "./RecurrenceEditor";
-import { TaskRow } from "./TaskRow";
 import { Button, Field, IconButton, Input, Menu, MenuItem, PRIORITY_COLORS, Select, TaskCheck, Textarea } from "./ui";
 
 /** Campo testo che salva all'uscita (o con Invio se monoriga). */
@@ -52,12 +50,6 @@ export function DateTimeInput({ value, onChange, allowTime = true }: { value?: s
     </div>
   );
 }
-
-const csv = (s: string) =>
-  s
-    .split(",")
-    .map((x) => x.trim().replace(/^[#@]/, ""))
-    .filter(Boolean);
 
 function ReminderList({ task, update }: { task: Task; update: (p: Partial<Task>) => void }) {
   const settings = useHub((s) => s.settings);
@@ -163,97 +155,14 @@ function Checklist({ task, update }: { task: Task; update: (p: Partial<Task>) =>
   );
 }
 
-function Subtasks({ task }: { task: Task }) {
-  const tasks = useHub((s) => s.tasks);
-  const addTask = useHub((s) => s.addTask);
-  const children = useMemo(() => list(tasks).filter((t) => t.parentId === task.id).sort((a, b) => a.order - b.order), [tasks, task.id]);
-  const [text, setText] = useState("");
-  const add = async () => {
-    if (!text.trim()) return;
-    await addTask({ title: text.trim(), parentId: task.id, projectId: task.projectId, categoryId: task.categoryId, milestoneId: task.milestoneId });
-    setText("");
-  };
-  return (
-    <div className="flex flex-col">
-      {children.map((c) => (
-        <TaskRow key={c.id} task={c} compact showProject={false} draggable={false} />
-      ))}
-      <Input value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && add()} placeholder="+ Aggiungi sotto-attività" className="mt-1 h-7 border-dashed" />
-    </div>
-  );
-}
-
-function Attachments({ task, update }: { task: Task; update: (p: Partial<Task>) => void }) {
-  const [url, setUrl] = useState("");
-  const addLink = () => {
-    const u = url.trim();
-    if (!u) return;
-    const full = /^[a-z]+:/i.test(u) ? u : `https://${u}`;
-    let name = full;
-    try {
-      name = new URL(full).hostname + new URL(full).pathname.replace(/\/$/, "");
-    } catch {
-      /* resta l'url */
-    }
-    update({ attachments: [...task.attachments, { id: newId().slice(-8), kind: "link", name, target: full }] });
-    setUrl("");
-  };
-  const addFile = async () => {
-    try {
-      const res = await backend().addAttachment(task.id);
-      if (res) update({ attachments: [...task.attachments, { id: newId().slice(-8), kind: "file", name: res.name, target: res.path }] });
-    } catch (e) {
-      toast("error", asHubError(e).message);
-    }
-  };
-  const open = async (a: Task["attachments"][number]) => {
-    try {
-      if (a.kind === "link") await backend().openUrl(a.target);
-      else await backend().openAttachment(a.target);
-    } catch (e) {
-      toast("error", asHubError(e).message);
-    }
-  };
-  return (
-    <div className="flex flex-col gap-1">
-      {task.attachments.map((a) => (
-        <div key={a.id} className="group flex items-center gap-2 rounded-md bg-panel-2 px-2 py-1 text-[12.5px]">
-          {a.kind === "link" ? <Link2 size={13} className="text-muted" /> : <FileText size={13} className="text-muted" />}
-          <button type="button" className="flex-1 truncate text-left hover:underline" onClick={() => open(a)} title={a.target}>
-            {a.name}
-          </button>
-          <ExternalLink size={12} className="text-faint" />
-          <IconButton
-            title="Rimuovi allegato"
-            onClick={async () => {
-              if (a.kind === "file") await backend().removeAttachment(a.target).catch(() => {});
-              update({ attachments: task.attachments.filter((x) => x.id !== a.id) });
-            }}
-          >
-            <X size={13} />
-          </IconButton>
-        </div>
-      ))}
-      <div className="flex gap-1">
-        <Input value={url} onChange={(e) => setUrl(e.target.value)} onKeyDown={(e) => e.key === "Enter" && addLink()} placeholder="Incolla un link" className="h-7" />
-        <Button size="sm" onClick={addLink} disabled={!url.trim()}>
-          <Link2 size={13} />
-        </Button>
-        {backend().isDesktop && (
-          <Button size="sm" onClick={addFile} title="Allega un file (copiato nella cartella dati)">
-            <Paperclip size={13} /> File
-          </Button>
-        )}
-      </div>
-    </div>
-  );
+function nextMondayISO(today: string): string {
+  const d = new Date(`${today}T12:00:00`).getDay();
+  return addDaysISO(today, ((8 - d) % 7) || 7);
 }
 
 export function TaskEditor({ id }: { id: string }) {
   const task = useHub((s) => s.tasks[id]);
   const projects = useHub((s) => s.projects);
-  const settings = useHub((s) => s.settings);
-  const parent = useHub((s) => (task?.parentId ? s.tasks[task.parentId] : undefined));
   const updateTask = useHub((s) => s.updateTask);
   const complete = useHub((s) => s.completeTask);
   const reopen = useHub((s) => s.reopenTask);
@@ -264,108 +173,67 @@ export function TaskEditor({ id }: { id: string }) {
   if (!task) return <div className="p-6 text-muted">Attività non trovata (forse eliminata).</div>;
   const update = (p: Partial<Task>) => updateTask(task.id, p);
   const done = task.status === "done" || task.status === "cancelled";
-  const project = task.projectId ? projects[task.projectId] : undefined;
   const activeProjects = list(projects).filter((p) => p.status !== "archived" || p.id === task.projectId);
+  const today = todayISO();
+  const time = task.due && task.due.length > 10 ? task.due.slice(10) : "";
+  const quick: [string, string][] = [
+    ["Oggi", today],
+    ["Domani", addDaysISO(today, 1)],
+    ["Lunedì", nextMondayISO(today)],
+    ["Tra una settimana", addDaysISO(today, 7)],
+  ];
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex items-start gap-3 border-b border-line px-5 pb-4 pt-5">
-        <div className="pt-1.5">
-          <TaskCheck done={done} priority={task.priority} onToggle={() => (done ? reopen(task.id) : complete(task.id))} size={20} />
+      <div className="flex items-start gap-3 px-6 pb-4 pt-6">
+        <div className="pt-2">
+          <TaskCheck done={done} priority={task.priority} onToggle={() => (done ? reopen(task.id) : complete(task.id))} size={22} />
         </div>
-        <BlurInput value={task.title} onSave={(title) => title.trim() && update({ title: title.trim() })} className="h-auto border-transparent bg-transparent px-1 py-1 text-[17px] font-semibold focus:bg-panel" />
+        <BlurInput value={task.title} onSave={(title) => title.trim() && update({ title: title.trim() })} className="h-auto border-transparent bg-transparent px-1 py-1 text-[19px] font-semibold leading-snug focus:bg-panel-2" />
         <IconButton title="Chiudi (Esc)" onClick={() => openEditor(null)}>
-          <X size={16} />
+          <X size={17} />
         </IconButton>
       </div>
-      <div className="flex-1 overflow-y-auto px-5 py-4">
-        {parent && (
-          <button type="button" className="mb-3 flex items-center gap-1.5 text-[12px] text-muted hover:text-text" onClick={() => openEditor({ collection: "tasks", id: parent.id })}>
-            <ListTree size={13} /> Sotto-attività di «{parent.title}»
-          </button>
-        )}
-        <div className="grid grid-cols-2 gap-3">
-          <Field label="Stato">
-            <Select
-              value={task.status}
-              onChange={(e) => {
-                const status = e.target.value as Task["status"];
-                if (status === "done") complete(task.id);
-                else
-                  update({
-                    status,
-                    completedAt: status === "cancelled" ? nowLocal() : undefined,
-                    waiting: status === "waiting" ? task.waiting ?? { who: "", since: todayISO() } : task.waiting,
-                  });
-              }}
-            >
-              {Object.entries(STATUS_LABEL).map(([k, v]) => (
-                <option key={k} value={k}>
-                  {v}
-                </option>
+      <div className="flex-1 overflow-y-auto px-6 pb-6">
+        <div className="flex flex-col gap-5">
+          <Field label="Scadenza">
+            <div className="mb-2 flex flex-wrap gap-1.5">
+              {quick.map(([label, d]) => (
+                <button
+                  key={label}
+                  type="button"
+                  onClick={() => update({ due: d + time })}
+                  className={clsx("h-7 rounded-full border px-3 text-[12px] font-medium transition-colors", task.due && datePart(task.due) === d ? "border-transparent bg-accent text-white" : "border-line text-muted hover:text-text")}
+                >
+                  {label}
+                </button>
               ))}
-            </Select>
+              {task.due && (
+                <button type="button" onClick={() => update({ due: undefined })} className="h-7 rounded-full px-2 text-[12px] text-faint hover:text-danger">
+                  Nessuna
+                </button>
+              )}
+            </div>
+            <DateTimeInput value={task.due} onChange={(due) => update({ due })} />
           </Field>
           <Field label="Priorità">
-            <div className="flex h-8 overflow-hidden rounded-md border border-line">
+            <div className="grid grid-cols-5 gap-1.5">
               {PRIORITY_LABEL.map((l, i) => (
                 <button
                   key={l}
                   type="button"
-                  title={l}
-                  aria-label={`Priorità ${l.toLowerCase()}`}
                   aria-pressed={task.priority === i}
                   onClick={() => update({ priority: i as Task["priority"] })}
-                  className={clsx("flex-1 text-[11.5px] font-medium transition-colors", task.priority === i ? "text-white" : "text-muted hover:bg-hover")}
+                  className={clsx("flex h-8 items-center justify-center gap-1 rounded-lg border text-[12px] font-medium transition-colors", task.priority === i ? "border-transparent text-white" : "border-line text-muted hover:text-text")}
                   style={task.priority === i ? { background: i === 0 ? "var(--muted)" : PRIORITY_COLORS[i] } : undefined}
                 >
-                  {i === 0 ? "–" : l.slice(0, 3)}
+                  {l}
                 </button>
               ))}
             </div>
           </Field>
-          {task.status === "waiting" && (
-            <>
-              <Field label="In attesa di">
-                <BlurInput value={task.waiting?.who ?? ""} placeholder="Persona o ente" onSave={(who) => update({ waiting: { since: task.waiting?.since ?? todayISO(), followUp: task.waiting?.followUp, who } })} />
-              </Field>
-              <Field label="Sollecito il">
-                <Input type="date" value={task.waiting?.followUp ?? ""} onChange={(e) => update({ waiting: { who: task.waiting?.who ?? "", since: task.waiting?.since ?? todayISO(), followUp: e.target.value || undefined } })} />
-              </Field>
-            </>
-          )}
-          <Field label="Scadenza" className="col-span-2">
-            <DateTimeInput value={task.due} onChange={(due) => update({ due })} />
-          </Field>
-          <Field label="Fascia pianificata (time blocking)" className="col-span-2">
-            <div className="flex gap-1.5">
-              <Input
-                type="datetime-local"
-                value={task.plannedStart ?? ""}
-                onChange={(e) => {
-                  const v = e.target.value.slice(0, 16);
-                  if (!v) return update({ plannedStart: undefined, plannedEnd: undefined });
-                  const dur = task.estimate ?? 60;
-                  const keep = task.plannedEnd && task.plannedEnd > v && task.plannedEnd.slice(0, 10) === v.slice(0, 10);
-                  update({ plannedStart: v, plannedEnd: keep ? task.plannedEnd : addMinutesDT(v, dur) });
-                }}
-              />
-              <Input type="time" value={task.plannedEnd?.slice(11) ?? ""} disabled={!task.plannedStart} onChange={(e) => task.plannedStart && update({ plannedEnd: `${task.plannedStart.slice(0, 10)}T${e.target.value}` })} className="w-28" />
-              {task.plannedStart && (
-                <IconButton title="Rimuovi fascia" className="h-8 w-8" onClick={() => update({ plannedStart: undefined, plannedEnd: undefined })}>
-                  <X size={14} />
-                </IconButton>
-              )}
-            </div>
-          </Field>
-          <Field label="Inizio">
-            <Input type="date" value={task.start ?? ""} onChange={(e) => update({ start: e.target.value || undefined })} />
-          </Field>
-          <Field label="Stima (minuti)">
-            <Input type="number" min={5} step={5} value={task.estimate ?? ""} placeholder="es. 45" onChange={(e) => update({ estimate: e.target.value ? Math.max(5, parseInt(e.target.value, 10)) : undefined })} />
-          </Field>
           <Field label="Progetto">
-            <Select value={task.projectId ?? ""} onChange={(e) => update({ projectId: e.target.value || undefined, milestoneId: undefined, categoryId: e.target.value ? projects[e.target.value]?.categoryId ?? task.categoryId : task.categoryId })}>
+            <Select value={task.projectId ?? ""} onChange={(e) => update({ projectId: e.target.value || undefined, milestoneId: undefined })}>
               <option value="">Nessuno</option>
               {activeProjects.map((p) => (
                 <option key={p.id} value={p.id}>
@@ -374,69 +242,28 @@ export function TaskEditor({ id }: { id: string }) {
               ))}
             </Select>
           </Field>
-          <Field label="Categoria">
-            <Select value={task.categoryId ?? ""} onChange={(e) => update({ categoryId: e.target.value || undefined })}>
-              <option value="">Nessuna</option>
-              {settings.categories.map((c) => (
-                <option key={c.id} value={c.id}>
-                  {c.name}
-                </option>
-              ))}
-            </Select>
-          </Field>
-          {project && project.milestones.length > 0 && (
-            <Field label="Milestone" className="col-span-2">
-              <Select value={task.milestoneId ?? ""} onChange={(e) => update({ milestoneId: e.target.value || undefined })}>
-                <option value="">Nessuna</option>
-                {project.milestones.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.title}
-                    {m.date ? ` · ${m.date.split("-").reverse().join("/")}` : ""}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-          )}
-          <Field label="Ripetizione" className="col-span-2">
-            <RecurrenceEditor value={task.recurrence} onChange={(recurrence) => update({ recurrence })} />
-            {task.recurrence && !task.due && <span className="text-[11px] text-warn">Imposta una scadenza: la ripetizione parte da quella data.</span>}
-          </Field>
-          <Field label="Persone" hint="Separate da virgola">
-            <BlurInput value={task.people.join(", ")} onSave={(v) => update({ people: csv(v) })} placeholder="Pietro, Marco" />
-          </Field>
-          <Field label="Tag" hint="Separati da virgola">
-            <BlurInput value={task.tags.join(", ")} onSave={(v) => update({ tags: csv(v) })} placeholder="fisco, casa" />
-          </Field>
-        </div>
-
-        <div className="mt-5 flex flex-col gap-4">
           <Field label="Promemoria">
             <ReminderList task={task} update={update} />
+          </Field>
+          <Field label="Ripetizione">
+            <RecurrenceEditor value={task.recurrence} onChange={(recurrence) => update({ recurrence })} />
+            {task.recurrence && !task.due && <span className="text-[11px] text-warn">Imposta una scadenza: la ripetizione parte da quella data.</span>}
           </Field>
           <Field label="Checklist">
             <Checklist task={task} update={update} />
           </Field>
-          {!task.parentId && (
-            <Field label="Sotto-attività">
-              <Subtasks task={task} />
-            </Field>
-          )}
           <Field label="Note">
-            <BlurInput multiline rows={5} value={task.notes} onSave={(notes) => update({ notes })} placeholder="Dettagli, riferimenti, decisioni…" />
-          </Field>
-          <Field label="Allegati e riferimenti">
-            <Attachments task={task} update={update} />
+            <BlurInput multiline rows={6} value={task.notes} onSave={(notes) => update({ notes })} placeholder="Dettagli, riferimenti, link…" />
           </Field>
         </div>
       </div>
-      <div className="flex items-center gap-2 border-t border-line px-5 py-3 text-[11px] text-faint">
+      <div className="flex items-center gap-2 border-t border-line px-6 py-3 text-[11px] text-faint">
         <span className="flex-1">
-          Creata {formatWhen(task.createdAt.slice(0, 16))} · modificata {formatWhen(task.updatedAt.slice(0, 16))}
-          {task.snoozeCount > 0 && ` · rinviata ${task.snoozeCount} volte`}
-          {task.completedAt && ` · chiusa ${formatWhen(task.completedAt.slice(0, 16))}`}
+          Creata {formatWhen(task.createdAt.slice(0, 16))}
+          {task.completedAt && ` · completata ${formatWhen(task.completedAt.slice(0, 16))}`}
         </span>
         <IconButton
-          title="Crea una nota collegata"
+          title="Crea un appunto collegato"
           onClick={async () => {
             const n = await addNote({ title: task.title, body: task.notes, projectId: task.projectId, taskIds: [task.id], tags: task.tags });
             if (n) {

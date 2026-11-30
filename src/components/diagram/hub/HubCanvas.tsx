@@ -26,11 +26,14 @@ import {
   ArrowDownToLine,
   ArrowUpToLine,
   Copy,
+  Pencil,
+  Plus,
   Grid3x3,
   Map as MapIcon,
   Redo2,
   Search,
   StickyNote,
+  type LucideIcon,
   Trash2,
   Undo2,
 } from "lucide-react";
@@ -39,8 +42,11 @@ import { newId } from "../../../core/ids";
 import { Input, Select, Textarea } from "../../ui";
 import { svgToDataUrl, type CanvasHandle, type CanvasProps } from "../types";
 import { sceneToSvg, svgToPng } from "./exportSvg";
-import { COLORS, DEVICES, SHAPES, ZONES, type DeviceKind } from "./catalog";
-import { edgeTypes, nodeTypes, type HubEdge, type HubEdgeData, type HubNode } from "./nodes";
+import { COLORS, DEVICES, GROUPS, ICON_CHOICES, SHAPES, VENDORS, ZONES, type DeviceDef, type Vendor } from "./catalog";
+import { CustomDeviceDialog, importIcons } from "./CustomDevices";
+import { deviceColor, edgeTypes, nodeTypes, type HubEdge, type HubEdgeData, type HubNode } from "./nodes";
+import type { CustomDeviceDef } from "../../../core/types";
+import { useHub } from "../../../store/hub";
 import { DEFAULT_EDGE, EMPTY_HUB, styledEdge, type HubScene } from "./templates";
 
 const MIME = "application/x-hub-node";
@@ -65,107 +71,238 @@ const cleanEdges = (edges: HubEdge[]): HubEdge[] =>
 
 // ------------------------------------------------------------------ tavolozza
 
-function PaletteItem({ tpl, title, children }: { tpl: Template; title: string; children: ReactNode }) {
+type AddFn = (tpl: Template) => void;
+
+function PaletteItem({ tpl, title, children, onAdd, onEdit }: { tpl: Template; title: string; children: ReactNode; onAdd: AddFn; onEdit?: () => void }) {
   return (
     <div
+      role="button"
+      tabIndex={0}
       draggable
-      title={title}
+      title={`${title} · clic per aggiungere, oppure trascina sul foglio`}
       onDragStart={(e) => {
         e.dataTransfer.setData(MIME, JSON.stringify(tpl));
+        e.dataTransfer.setData("text/plain", title);
         e.dataTransfer.effectAllowed = "copy";
       }}
-      className="flex cursor-grab flex-col items-center gap-1 rounded-lg p-1.5 text-center text-[10.5px] leading-tight text-muted hover:bg-hover hover:text-text active:cursor-grabbing"
+      onClick={() => onAdd(tpl)}
+      onKeyDown={(e) => e.key === "Enter" && onAdd(tpl)}
+      onContextMenu={
+        onEdit
+          ? (e) => {
+              e.preventDefault();
+              onEdit();
+            }
+          : undefined
+      }
+      className="group relative flex cursor-grab select-none flex-col items-center gap-1 rounded-lg p-1.5 text-center text-[10.5px] leading-tight text-muted hover:bg-hover hover:text-text active:cursor-grabbing"
     >
       {children}
+      {onEdit && (
+        <span
+          role="button"
+          title="Modifica"
+          onClick={(e) => {
+            e.stopPropagation();
+            onEdit();
+          }}
+          className="absolute right-0.5 top-0.5 hidden rounded bg-panel p-0.5 text-faint shadow-sm hover:text-text group-hover:block"
+        >
+          <Pencil size={10} />
+        </span>
+      )}
     </div>
   );
 }
 
-function Palette() {
-  const [q, setQ] = useState("");
-  const groups = ["Sicurezza", "Rete", "Server e cloud", "Utenti e dispositivi"] as const;
-  const match = (s: string) => !q || s.toLowerCase().includes(q.toLowerCase());
+function DeviceTile({ color, image, Icon }: { color: string; image?: string; Icon?: LucideIcon }) {
   return (
-    <aside className="flex w-[212px] shrink-0 flex-col border-r border-line bg-panel">
-      <div className="relative p-2.5">
+    <span className="flex h-9 w-9 items-center justify-center rounded-xl border" style={{ color, background: image ? "#fff" : `color-mix(in srgb, ${color} 12%, var(--panel))`, borderColor: `color-mix(in srgb, ${color} 30%, var(--panel))` }}>
+      {image ? <img src={image} alt="" draggable={false} className="h-7 w-7 object-contain" /> : Icon ? <Icon size={18} strokeWidth={1.8} /> : null}
+    </span>
+  );
+}
+
+const SectionLabel = ({ children }: { children: ReactNode }) => <div className="px-1.5 pb-1 pt-2 text-[10.5px] font-semibold uppercase tracking-wide text-faint">{children}</div>;
+
+type PaletteTab = Vendor | "mine" | "shapes";
+const TABS: { id: PaletteTab; label: string; color?: string }[] = [
+  { id: "generic", label: "Generici" },
+  { id: "fortinet", label: "Fortinet", color: VENDORS.fortinet.color },
+  { id: "cisco", label: "Cisco", color: VENDORS.cisco.color },
+  { id: "aruba", label: "Aruba", color: VENDORS.aruba.color },
+  { id: "juniper", label: "Juniper", color: VENDORS.juniper.color },
+  { id: "mine", label: "I miei" },
+  { id: "shapes", label: "Forme" },
+];
+
+function Palette({ onAdd }: { onAdd: AddFn }) {
+  const [q, setQ] = useState("");
+  const [tab, setTab] = useState<PaletteTab>(() => {
+    try {
+      return (localStorage.getItem("personal-hub-palette-tab") as PaletteTab) || "generic";
+    } catch {
+      return "generic";
+    }
+  });
+  const [editing, setEditing] = useState<CustomDeviceDef | "new" | null>(null);
+  const importRef = useRef<HTMLInputElement>(null);
+  const custom = useHub((s) => s.settings.customDevices);
+  const pick = (t: PaletteTab) => {
+    setTab(t);
+    try {
+      localStorage.setItem("personal-hub-palette-tab", t);
+    } catch {
+      /* solo preferenza locale */
+    }
+  };
+  const needle = q.trim().toLowerCase();
+  const match = (...parts: (string | undefined)[]) => !needle || parts.filter(Boolean).join(" ").toLowerCase().includes(needle);
+  const all = Object.entries(DEVICES) as [string, DeviceDef][];
+  const showVendor = (v: Vendor) => (needle ? true : tab === v);
+  const showShapes = needle ? true : tab === "shapes";
+  const showMine = needle ? true : tab === "mine";
+
+  const vendorBlocks = (Object.keys(VENDORS) as Vendor[])
+    .filter(showVendor)
+    .map((v) => {
+      const items = all.filter(([, d]) => d.vendor === v && match(d.label, d.keywords, d.group, v !== "generic" ? VENDORS[v].label : undefined));
+      if (!items.length) return null;
+      return (
+        <div key={v}>
+          {needle && <div className="mx-1.5 mt-2 border-b border-line pb-1 text-[11px] font-semibold" style={{ color: v === "generic" ? undefined : VENDORS[v].color }}>{VENDORS[v].label}</div>}
+          {GROUPS.map((g) => {
+            const inGroup = items.filter(([, d]) => d.group === g);
+            if (!inGroup.length) return null;
+            return (
+              <section key={g} className="mb-1">
+                <SectionLabel>{g}</SectionLabel>
+                <div className="grid grid-cols-3 gap-0.5">
+                  {inGroup.map(([kind, d]) => (
+                    <PaletteItem key={kind} onAdd={onAdd} title={v === "generic" ? d.label : `${VENDORS[v].label} ${d.label}`} tpl={{ type: "device", data: { kind, label: d.label } }}>
+                      <DeviceTile color={d.color} Icon={d.icon} />
+                      {d.label}
+                    </PaletteItem>
+                  ))}
+                </div>
+              </section>
+            );
+          })}
+        </div>
+      );
+    });
+
+  const mine = custom.filter((d) => match(d.label, d.vendor));
+
+  return (
+    <aside className="flex w-[232px] shrink-0 flex-col border-r border-line bg-panel">
+      <div className="relative px-2.5 pt-2.5">
         <Search size={13} className="absolute left-5 top-5 text-faint" />
-        <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Cerca forme" className="h-8 pl-7" />
+        <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Cerca (es. ISE, FortiGate, switch)" className="h-8 pl-7" />
       </div>
+      {!needle && (
+        <div className="flex flex-wrap gap-1 px-2.5 pb-1 pt-2">
+          {TABS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => pick(t.id)}
+              className={clsx("flex h-6 items-center gap-1 rounded-full border px-2 text-[11px] font-medium", tab === t.id ? "border-transparent bg-text text-bg" : "border-line text-muted hover:bg-hover")}
+            >
+              {t.color && <span className="h-1.5 w-1.5 rounded-full" style={{ background: t.color }} />}
+              {t.label}
+            </button>
+          ))}
+        </div>
+      )}
       <div className="flex-1 overflow-y-auto px-2 pb-4">
-        {groups.map((g) => {
-          const items = (Object.entries(DEVICES) as [DeviceKind, (typeof DEVICES)[DeviceKind]][]).filter(([, d]) => d.group === g && match(d.label));
-          if (!items.length) return null;
-          return (
-            <section key={g} className="mb-2">
-              <div className="px-1.5 pb-1 pt-2 text-[10.5px] font-semibold uppercase tracking-wide text-faint">{g}</div>
+        {vendorBlocks}
+        {showMine && (
+          <section className="mb-1">
+            {needle ? mine.length > 0 && <div className="mx-1.5 mt-2 border-b border-line pb-1 text-[11px] font-semibold">I miei dispositivi</div> : <SectionLabel>I miei dispositivi</SectionLabel>}
+            {(mine.length > 0 || !needle) && (
               <div className="grid grid-cols-3 gap-0.5">
-                {items.map(([kind, d]) => (
-                  <PaletteItem key={kind} title={`Trascina: ${d.label}`} tpl={{ type: "device", data: { kind, label: d.label } }}>
-                    <span className="flex h-9 w-9 items-center justify-center rounded-xl border" style={{ color: d.color, background: `color-mix(in srgb, ${d.color} 12%, var(--panel))`, borderColor: `color-mix(in srgb, ${d.color} 30%, var(--panel))` }}>
-                      <d.icon size={18} strokeWidth={1.8} />
-                    </span>
+                {mine.map((d) => (
+                  <PaletteItem key={d.id} onAdd={onAdd} onEdit={() => setEditing(d)} title={d.vendor ? `${d.vendor} ${d.label}` : d.label} tpl={{ type: "device", data: { kind: "custom", label: d.label, color: d.color, image: d.image, icon: d.image ? undefined : d.icon } }}>
+                    <DeviceTile color={d.color} image={d.image} Icon={d.icon ? ICON_CHOICES[d.icon] : undefined} />
                     {d.label}
                   </PaletteItem>
                 ))}
+                {!needle && (
+                  <button type="button" onClick={() => setEditing("new")} className="flex flex-col items-center gap-1 rounded-lg p-1.5 text-[10.5px] text-muted hover:bg-hover hover:text-text">
+                    <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-dashed border-line">
+                      <Plus size={16} />
+                    </span>
+                    Nuovo
+                  </button>
+                )}
               </div>
-            </section>
-          );
-        })}
-        {SHAPES.some((s) => match(s.label)) && (
-          <section className="mb-2">
-            <div className="px-1.5 pb-1 pt-2 text-[10.5px] font-semibold uppercase tracking-wide text-faint">Flusso e forme</div>
+            )}
+            {!needle && (
+              <div className="mt-2 px-1.5 text-[10.5px] leading-snug text-faint">
+                <button type="button" onClick={() => importRef.current?.click()} className="font-medium text-accent hover:underline">
+                  Importa più icone…
+                </button>{" "}
+                SVG o PNG, un dispositivo per file: ideale per le icone ufficiali dei vendor. Tasto destro su un dispositivo per modificarlo.
+                <input
+                  ref={importRef}
+                  type="file"
+                  multiple
+                  accept=".svg,image/svg+xml,image/png,image/jpeg,image/webp"
+                  className="hidden"
+                  onChange={async (e) => {
+                    const files = e.target.files;
+                    if (files?.length) await importIcons(Array.from(files));
+                    e.target.value = "";
+                  }}
+                />
+              </div>
+            )}
+          </section>
+        )}
+        {showShapes && SHAPES.some((x) => match(x.label)) && (
+          <section className="mb-1">
+            <SectionLabel>Flusso e forme</SectionLabel>
             <div className="grid grid-cols-3 gap-0.5">
-              {SHAPES.filter((s) => match(s.label)).map((s) => (
-                <PaletteItem key={s.kind} title={`Trascina: ${s.label}`} tpl={{ type: "shape", data: { shape: s.kind, label: s.kind === "text" ? "Testo" : s.label }, w: s.w, h: s.h }}>
-                  <svg viewBox="0 0 40 26" className="h-7 w-10 text-accent">
-                    {s.kind === "diamond" && <polygon points="20,1 39,13 20,25 1,13" fill="currentColor" fillOpacity={0.12} stroke="currentColor" strokeWidth={1.3} />}
-                    {s.kind === "ellipse" && <ellipse cx="20" cy="13" rx="18" ry="11" fill="currentColor" fillOpacity={0.12} stroke="currentColor" strokeWidth={1.3} />}
-                    {s.kind === "parallelogram" && <polygon points="7,2 39,2 33,24 1,24" fill="currentColor" fillOpacity={0.12} stroke="currentColor" strokeWidth={1.3} />}
-                    {s.kind === "document" && <path d="M2,2 H38 V20 C28,15 20,27 12,22 C8,20 4,21 2,23 Z" fill="currentColor" fillOpacity={0.12} stroke="currentColor" strokeWidth={1.3} />}
-                    {s.kind === "cylinder" && (
-                      <>
-                        <path d="M8,5 C8,0 32,0 32,5 V21 C32,26 8,26 8,21 Z" fill="currentColor" fillOpacity={0.12} stroke="currentColor" strokeWidth={1.3} />
-                        <path d="M8,5 C8,10 32,10 32,5" fill="none" stroke="currentColor" strokeWidth={1.3} />
-                      </>
-                    )}
-                    {["rect", "rounded", "pill"].includes(s.kind) && (
-                      <rect x="2" y="4" width="36" height="18" rx={s.kind === "rect" ? 1 : s.kind === "pill" ? 9 : 4} fill="currentColor" fillOpacity={0.12} stroke="currentColor" strokeWidth={1.3} />
-                    )}
-                    {s.kind === "text" && (
-                      <text x="20" y="18" textAnchor="middle" fontSize="14" fontWeight="600" fill="currentColor">
-                        Aa
-                      </text>
-                    )}
-                  </svg>
-                  {s.label}
+              {SHAPES.filter((x) => match(x.label)).map((x) => (
+                <PaletteItem key={x.kind} onAdd={onAdd} title={x.label} tpl={{ type: "shape", data: { shape: x.kind, label: x.kind === "text" ? "Testo" : x.label }, w: x.w, h: x.h }}>
+                  <ShapeIcon kind={x.kind} />
+                  {x.label}
                 </PaletteItem>
               ))}
             </div>
           </section>
         )}
-        {ZONES.some((z) => match(z.label)) && (
-          <section className="mb-2">
-            <div className="px-1.5 pb-1 pt-2 text-[10.5px] font-semibold uppercase tracking-wide text-faint">Zone</div>
+        {(showShapes || (needle && match("zona"))) && ZONES.some((z) => match(z.label, "zona")) && (
+          <section className="mb-1">
+            <SectionLabel>Zone</SectionLabel>
             <div className="flex flex-col gap-1 px-1">
-              {ZONES.filter((z) => match(z.label)).map((z) => (
-                <div
-                  key={z.label}
-                  draggable
-                  onDragStart={(e) => e.dataTransfer.setData(MIME, JSON.stringify({ type: "zone", data: { label: z.label, color: z.color }, w: 320, h: 220 }))}
-                  className="cursor-grab rounded-lg border border-dashed px-2.5 py-1.5 text-[11.5px] font-medium hover:brightness-95"
-                  style={{ borderColor: z.color, color: z.color, background: `color-mix(in srgb, ${z.color} 7%, transparent)` }}
-                >
-                  {z.label}
-                </div>
-              ))}
+              {ZONES.filter((z) => match(z.label, "zona")).map((z) => {
+                const tpl: Template = { type: "zone", data: { label: z.label, color: z.color }, w: 320, h: 220 };
+                return (
+                  <div
+                    key={z.label}
+                    role="button"
+                    tabIndex={0}
+                    draggable
+                    onDragStart={(e) => (e.dataTransfer.setData(MIME, JSON.stringify(tpl)), e.dataTransfer.setData("text/plain", z.label))}
+                    onClick={() => onAdd(tpl)}
+                    title="Clic per aggiungere, oppure trascina sul foglio"
+                    className="cursor-grab select-none rounded-lg border border-dashed px-2.5 py-1.5 text-[11.5px] font-medium hover:brightness-95"
+                    style={{ borderColor: z.color, color: z.color, background: `color-mix(in srgb, ${z.color} 7%, transparent)` }}
+                  >
+                    {z.label}
+                  </div>
+                );
+              })}
             </div>
           </section>
         )}
-        {match("nota") && (
+        {(showShapes || (needle && match("nota"))) && match("nota", "annotazione") && (
           <section>
-            <div className="px-1.5 pb-1 pt-2 text-[10.5px] font-semibold uppercase tracking-wide text-faint">Annotazioni</div>
+            <SectionLabel>Annotazioni</SectionLabel>
             <div className="grid grid-cols-3 gap-0.5">
-              <PaletteItem title="Trascina: nota" tpl={{ type: "note", data: { label: "Nota" }, w: 160, h: 90 }}>
+              <PaletteItem onAdd={onAdd} title="Nota" tpl={{ type: "note", data: { label: "Nota" }, w: 160, h: 90 }}>
                 <span className="flex h-9 w-9 items-center justify-center rounded-lg bg-amber-100 text-amber-700">
                   <StickyNote size={17} />
                 </span>
@@ -175,8 +312,32 @@ function Palette() {
           </section>
         )}
       </div>
-      <div className="border-t border-line px-3 py-2 text-[10.5px] leading-snug text-faint">Trascina sul foglio · collega dai punti sui bordi · trascina col tasto destro per spostare la vista</div>
+      <div className="border-t border-line px-3 py-2 text-[10.5px] leading-snug text-faint">Clic o trascina per aggiungere · collega dai punti sui bordi · tasto destro trascinato per spostare la vista</div>
+      <CustomDeviceDialog device={editing} onClose={() => setEditing(null)} />
     </aside>
+  );
+}
+
+function ShapeIcon({ kind }: { kind: string }) {
+  return (
+    <svg viewBox="0 0 40 26" className="h-7 w-10 text-accent">
+      {kind === "diamond" && <polygon points="20,1 39,13 20,25 1,13" fill="currentColor" fillOpacity={0.12} stroke="currentColor" strokeWidth={1.3} />}
+      {kind === "ellipse" && <ellipse cx="20" cy="13" rx="18" ry="11" fill="currentColor" fillOpacity={0.12} stroke="currentColor" strokeWidth={1.3} />}
+      {kind === "parallelogram" && <polygon points="7,2 39,2 33,24 1,24" fill="currentColor" fillOpacity={0.12} stroke="currentColor" strokeWidth={1.3} />}
+      {kind === "document" && <path d="M2,2 H38 V20 C28,15 20,27 12,22 C8,20 4,21 2,23 Z" fill="currentColor" fillOpacity={0.12} stroke="currentColor" strokeWidth={1.3} />}
+      {kind === "cylinder" && (
+        <>
+          <path d="M8,5 C8,0 32,0 32,5 V21 C32,26 8,26 8,21 Z" fill="currentColor" fillOpacity={0.12} stroke="currentColor" strokeWidth={1.3} />
+          <path d="M8,5 C8,10 32,10 32,5" fill="none" stroke="currentColor" strokeWidth={1.3} />
+        </>
+      )}
+      {["rect", "rounded", "pill"].includes(kind) && <rect x="2" y="4" width="36" height="18" rx={kind === "rect" ? 1 : kind === "pill" ? 9 : 4} fill="currentColor" fillOpacity={0.12} stroke="currentColor" strokeWidth={1.3} />}
+      {kind === "text" && (
+        <text x="20" y="18" textAnchor="middle" fontSize="14" fontWeight="600" fill="currentColor">
+          Aa
+        </text>
+      )}
+    </svg>
   );
 }
 
@@ -242,15 +403,23 @@ function Properties({ api }: { api: Api }) {
               <Prop label="Dettagli (IP, modello, VLAN…)">
                 <Textarea rows={2} value={node.data.sub ?? ""} onChange={(e) => api.updateNodeData(node.id, { sub: e.target.value || undefined })} className="font-mono text-[12px]" placeholder="es. 10.0.0.1" />
               </Prop>
-              <Prop label="Tipo">
-                <Select value={node.data.kind} onChange={(e) => api.updateNodeData(node.id, { kind: e.target.value, color: undefined })}>
-                  {(Object.entries(DEVICES) as [DeviceKind, (typeof DEVICES)[DeviceKind]][]).map(([k, d]) => (
-                    <option key={k} value={k}>
-                      {d.label}
-                    </option>
-                  ))}
-                </Select>
-              </Prop>
+              {node.data.kind !== "custom" && (
+                <Prop label="Tipo">
+                  <Select value={node.data.kind} onChange={(e) => api.updateNodeData(node.id, { kind: e.target.value, color: undefined, image: undefined, icon: undefined })}>
+                    {(Object.keys(VENDORS) as Vendor[]).map((v) => (
+                      <optgroup key={v} label={VENDORS[v].label}>
+                        {(Object.entries(DEVICES) as [string, DeviceDef][])
+                          .filter(([, d]) => d.vendor === v)
+                          .map(([k, d]) => (
+                            <option key={k} value={k}>
+                              {d.label}
+                            </option>
+                          ))}
+                      </optgroup>
+                    ))}
+                  </Select>
+                </Prop>
+              )}
             </>
           )}
           {node.type === "shape" && (
@@ -266,7 +435,7 @@ function Properties({ api }: { api: Api }) {
           )}
           {node.type !== "note" && (
             <Prop label="Colore">
-              <Swatches value={node.type === "device" ? node.data.color ?? DEVICES[node.data.kind]?.color : (node.data as { color?: string }).color} onChange={(color) => api.updateNodeData(node.id, { color })} />
+              <Swatches value={node.type === "device" ? deviceColor(node.data) : (node.data as { color?: string }).color} onChange={(color) => api.updateNodeData(node.id, { color })} />
             </Prop>
           )}
           <div className="flex gap-1.5">
@@ -400,6 +569,7 @@ const HubEditor = forwardRef<CanvasHandle, CanvasProps>(function HubEditor({ dia
   const future = useRef<Snapshot[]>([]);
   const clipboard = useRef<Snapshot | null>(null);
   const lastSaved = useRef(JSON.stringify({ n: clean(initial.nodes), e: cleanEdges(initial.edges) }));
+  const clickOffset = useRef(-1);
   const zoneDrag = useRef<{ zoneId: string; start: { x: number; y: number }; children: Map<string, { x: number; y: number }> } | null>(null);
   const cb = useRef({ onChange, onReady });
   cb.current = { onChange, onReady };
@@ -545,18 +715,28 @@ const HubEditor = forwardRef<CanvasHandle, CanvasProps>(function HubEditor({ dia
     [record],
   );
 
-  const onDrop = (e: DragEvent) => {
-    const raw = e.dataTransfer.getData(MIME);
-    if (!raw) return;
-    e.preventDefault();
-    const tpl = JSON.parse(raw) as Template;
-    const p = rf.screenToFlowPosition({ x: e.clientX, y: e.clientY });
+  const addTemplate = (tpl: Template, at?: { x: number; y: number }) => {
+    let p = at;
+    if (!p) {
+      // clic sulla tavolozza: al centro della parte visibile, sfalsato se ripetuto
+      const r = wrapper.current!.getBoundingClientRect();
+      const c = rf.screenToFlowPosition({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
+      const k = (clickOffset.current = (clickOffset.current + 1) % 6);
+      p = { x: c.x + k * 30, y: c.y + k * 30 };
+    }
     const w = tpl.w ?? 124;
     const h = tpl.h ?? 90;
     const pos = { x: Math.round((p.x - w / 2) / 10) * 10, y: Math.round((p.y - (tpl.type === "device" ? 29 : h / 2)) / 10) * 10 };
     record();
     const node = { id: newId(), type: tpl.type, position: pos, data: tpl.data, selected: true, ...(tpl.type !== "device" ? { width: w, height: h } : {}), ...(tpl.type === "zone" ? { zIndex: -1 } : {}) } as HubNode;
     setNodes((ns) => [...ns.map((n) => ({ ...n, selected: false })), node]);
+    wrapper.current?.focus({ preventScroll: true });
+  };
+  const onDrop = (e: DragEvent) => {
+    const raw = e.dataTransfer.getData(MIME);
+    if (!raw) return;
+    e.preventDefault();
+    addTemplate(JSON.parse(raw) as Template, rf.screenToFlowPosition({ x: e.clientX, y: e.clientY }));
   };
 
   /** Esportazione vettoriale generata dai dati (non dallo schermo): stessa resa su ogni sistema. */
@@ -594,7 +774,7 @@ const HubEditor = forwardRef<CanvasHandle, CanvasProps>(function HubEditor({ dia
         }
       }}
     >
-      <Palette />
+      <Palette onAdd={(tpl) => addTemplate(tpl)} />
       <div
         ref={wrapper}
         tabIndex={-1}
@@ -604,7 +784,12 @@ const HubEditor = forwardRef<CanvasHandle, CanvasProps>(function HubEditor({ dia
           if (!t.closest("input,textarea,select,button,[contenteditable=true]")) wrapper.current?.focus({ preventScroll: true });
         }}
         className={clsx("hub-flow relative min-w-0 flex-1 outline-none", dark && "dark-flow")}
-        onDragOver={(e) => e.dataTransfer.types.includes(MIME) && (e.preventDefault(), (e.dataTransfer.dropEffect = "copy"))} onDrop={onDrop}>
+        onDragEnter={(e) => e.preventDefault()}
+        onDragOver={(e) => {
+          // sempre consentito: alcuni WebView non espongono i tipi durante il trascinamento
+          e.preventDefault();
+          e.dataTransfer.dropEffect = "copy";
+        }} onDrop={onDrop}>
         <ReactFlow<HubNode, HubEdge>
           nodes={nodes}
           edges={edges}

@@ -8,13 +8,15 @@ import { newId } from "../core/ids";
 import { blankDiagram, blankEvent, blankNote, blankProject, blankTask, defaultSettings, NORMALIZERS, normalizeSettings } from "../core/model";
 import { nextOccurrence } from "../core/recurrence";
 import type { Collection, CollectionMap, Diagram, HubEvent, InboxItem, Note, Project, Settings, Task } from "../core/types";
-import { asHubError, backend, type AppInfo, type ChangeEvent, type LockInfo } from "../lib/backend";
+import { asHubError, backend, type AppInfo, type ChangeEvent, type LockInfo, type VaultStatus } from "../lib/backend";
 import { toast } from "./ui";
 
 type Maps = { [K in Collection]: Record<string, CollectionMap[K]> };
 
 export interface HubState extends Maps {
-  status: "booting" | "setup" | "locked" | "ready" | "error";
+  status: "booting" | "setup" | "locked" | "sealed" | "ready" | "error";
+  /** stato della cifratura della cartella aperta */
+  vault: VaultStatus | null;
   info: AppInfo | null;
   lockedBy: LockInfo | null;
   lockTaken: LockInfo | null;
@@ -27,6 +29,10 @@ export interface HubState extends Maps {
   boot(): Promise<void>;
   openDir(path: string, force?: boolean): Promise<boolean>;
   reload(): Promise<void>;
+  refreshVault(): Promise<void>;
+  lockVault(): Promise<void>;
+  /** svuota i dati in memoria quando la cartella viene bloccata */
+  seal(): void;
   applyChange(e: ChangeEvent): void;
 
   save<K extends Collection>(collection: K, item: CollectionMap[K]): Promise<CollectionMap[K] | null>;
@@ -68,6 +74,7 @@ function toMaps(collections: Record<string, Record<string, unknown>[]>): Maps {
 export const useHub = create<HubState>((set, get) => ({
   ...empty(),
   status: "booting",
+  vault: null,
   info: null,
   lockedBy: null,
   lockTaken: null,
@@ -110,6 +117,11 @@ export const useHub = create<HubState>((set, get) => ({
         return false;
       }
       set({ lockedBy: null, pendingDir: null, info: { ...(get().info as AppInfo), dataDir: path } });
+      await get().refreshVault();
+      if (res.sealed) {
+        get().seal();
+        return true;
+      }
       await get().reload();
       return true;
     } catch (e) {
@@ -121,13 +133,41 @@ export const useHub = create<HubState>((set, get) => ({
   },
 
   async reload() {
-    const res = await backend().loadAll();
+    let res;
+    try {
+      res = await backend().loadAll();
+    } catch (e) {
+      if (asHubError(e).code === "sealed") {
+        get().seal();
+        return;
+      }
+      throw e;
+    }
     const maps = toMaps(res.collections);
     const settings = res.settings ? normalizeSettings(res.settings) : defaultSettings();
     set({ ...maps, settings, issues: res.issues, status: "ready", error: null, loadedAt: Date.now() });
-    if (!res.settings && backend().label === "main") {
-      await backend().writeSettings(settings).catch(() => {});
+    if (backend().label === "main") {
+      if (!res.settings) await backend().writeSettings(settings).catch(() => {});
+      await get().refreshVault();
+      await migrateInbox();
     }
+  },
+
+  async refreshVault() {
+    try {
+      set({ vault: await backend().vaultStatus() });
+    } catch {
+      set({ vault: null });
+    }
+  },
+
+  async lockVault() {
+    await backend().vaultLock();
+    get().seal();
+  },
+
+  seal() {
+    set({ ...empty(), status: "sealed", issues: [] });
   },
 
   applyChange(e) {
@@ -352,4 +392,17 @@ export function useProjects(): Project[] {
 }
 export function useEvents(): HubEvent[] {
   return list(useHub((s) => s.events));
+}
+
+/** L'Inbox non esiste più: gli elementi rimasti diventano attività senza data. */
+async function migrateInbox() {
+  const st = useHub.getState();
+  const items = Object.values(st.inbox);
+  if (!items.length) return;
+  for (const i of items) {
+    const [first, ...rest] = i.text.split("\n");
+    const t = await st.addTask({ title: first.trim() || "Senza titolo", notes: rest.join("\n").trim() });
+    if (t) await backend().deleteItem("inbox", i.id).catch(() => {});
+  }
+  useHub.setState({ inbox: {} });
 }

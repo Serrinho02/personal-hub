@@ -3,16 +3,17 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --bg: #f7f7f8;
+  --bg: #f3f3f7;
   --panel: #ffffff;
-  --panel-2: #f1f1f3;
-  --hover: #ececef;
-  --line: #e4e4e7;
-  --text: #18181b;
-  --muted: #6b6b76;
-  --faint: #a1a1aa;
-  --accent: #4f46e5;
-  --accent-soft: #eef2ff;
+  --panel-2: #f4f4f8;
+  --hover: #ededf3;
+  --line: #e3e3ea;
+  --text: #16161d;
+  --muted: #676776;
+  --faint: #a3a3b1;
+  --accent: #6553f5;
+  --accent-2: #2f8cff;
+  --accent-soft: #efedff;
   --danger: #dc2626;
   --danger-soft: #fef2f2;
   --warn: #d97706;
@@ -23,16 +24,17 @@
 }
 
 .dark {
-  --bg: #111113;
-  --panel: #18181b;
-  --panel-2: #1f1f23;
-  --hover: #26262b;
-  --line: #2c2c32;
-  --text: #ececee;
-  --muted: #9d9da7;
-  --faint: #63636d;
-  --accent: #818cf8;
-  --accent-soft: #23233f;
+  --bg: #0c0c11;
+  --panel: #15151c;
+  --panel-2: #1b1b23;
+  --hover: #22222c;
+  --line: #2a2a35;
+  --text: #ededf2;
+  --muted: #9a9aab;
+  --faint: #5f5f6e;
+  --accent: #8b7dff;
+  --accent-2: #4ea1ff;
+  --accent-soft: #221f3d;
   --danger: #f87171;
   --danger-soft: #2d1719;
   --warn: #fbbf24;
@@ -53,6 +55,7 @@
   --color-faint: var(--faint);
   --color-accent: var(--accent);
   --color-accent-soft: var(--accent-soft);
+  --color-accent-2: var(--accent-2);
   --color-danger: var(--danger);
   --color-danger-soft: var(--danger-soft);
   --color-warn: var(--warn);
@@ -84,6 +87,60 @@ textarea,
 [contenteditable],
 .selectable {
   user-select: text;
+}
+
+/* sfondo dell'app: due bagliori molto tenui sul colore di base */
+.app-bg {
+  background:
+    radial-gradient(900px 520px at -10% -20%, color-mix(in srgb, var(--accent) 13%, transparent), transparent 70%),
+    radial-gradient(800px 480px at 110% -10%, color-mix(in srgb, var(--accent-2) 11%, transparent), transparent 70%),
+    var(--bg);
+}
+.glass {
+  background: color-mix(in srgb, var(--panel) 78%, transparent);
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+}
+.grad {
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+}
+.grad-text {
+  background: linear-gradient(135deg, var(--accent), var(--accent-2));
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+.card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  box-shadow: 0 1px 2px rgba(16, 16, 30, 0.04), 0 8px 24px -12px rgba(16, 16, 30, 0.12);
+}
+.dark .card {
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px -12px rgba(0, 0, 0, 0.6);
+}
+/* campo principale: bordo sfumato quando è attivo */
+.hero-input {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  transition: box-shadow 0.15s, border-color 0.15s;
+}
+.hero-input:focus-within {
+  border-color: transparent;
+  box-shadow:
+    0 0 0 2px color-mix(in srgb, var(--accent) 55%, transparent),
+    0 12px 32px -12px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+@keyframes pop {
+  0% { transform: scale(1); }
+  45% { transform: scale(1.18); }
+  100% { transform: scale(1); }
+}
+.anim-pop {
+  animation: pop 260ms ease-out;
+}
+@keyframes row-out {
+  to { opacity: 0; transform: translateX(12px); }
 }
 
 .tabular {
@@ -474,6 +531,11 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
 }
 .notepad-editor .hub-editor h2 {
   font-size: 1.15em;
+}
+/* etichette dei collegamenti sempre sopra cavi e dispositivi */
+.hub-flow .react-flow__edgelabel-renderer {
+  /* anche sopra i nodi selezionati, che React Flow porta a z-index 1000+ */
+  z-index: 5000;
 }
 .hub-halo {
   text-shadow:

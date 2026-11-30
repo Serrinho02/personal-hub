@@ -252,14 +252,11 @@ export function DiagramsGallery({ projectId }: { projectId?: string }) {
 export function DiagramsPage() {
   return (
     <div className="h-full overflow-y-auto">
-      <div className="flex items-end gap-3 px-8 pb-4 pt-7">
-        <Network size={22} className="mb-1 text-accent" />
-        <div className="flex-1">
-          <h1 className="text-[22px] font-semibold tracking-tight">Diagrammi</h1>
-          <div className="mt-0.5 text-[13px] text-muted">Schemi di rete, flussi e architetture. Tre editor a scelta, tutti offline.</div>
-        </div>
+      <div className="px-10 pb-5 pt-9">
+        <h1 className="text-[28px] font-bold tracking-tight">Diagrammi</h1>
+        <div className="mt-1 text-[13.5px] text-muted">Schemi di rete, flussi e disegni. Tre editor a scelta, tutti offline.</div>
       </div>
-      <div className="px-8 pb-10">
+      <div className="px-10 pb-12">
         <DiagramsGallery />
       </div>
     </div>

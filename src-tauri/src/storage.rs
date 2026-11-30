@@ -105,17 +105,68 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> HubResult<()> {
     Err(last.map(HubError::from).unwrap_or_else(|| HubError::new("io", "Scrittura non riuscita")))
 }
 
+/// Scrive un contenuto della cartella dati (cifrato se la cartella è protetta).
 pub fn write_json(path: &Path, value: &Value) -> HubResult<()> {
+    let mut text = serde_json::to_string_pretty(value)?;
+    text.push('\n');
+    atomic_write(path, &crate::vault::seal(text.as_bytes())?)
+}
+
+/// Scrive in chiaro: solo per file tecnici (hub.json, lock, configurazione locale).
+pub fn write_json_plain(path: &Path, value: &Value) -> HubResult<()> {
     let mut text = serde_json::to_string_pretty(value)?;
     text.push('\n');
     atomic_write(path, text.as_bytes())
 }
 
 pub fn read_json(path: &Path) -> HubResult<Value> {
-    let text = fs::read_to_string(path)?;
+    let bytes = crate::vault::open(fs::read(path)?)?;
+    let text = String::from_utf8(bytes).map_err(|_| HubError::new("invalid", "Il file non è testo UTF-8"))?;
     // Tollera il BOM UTF-8 dei file modificati con Blocco note
     let text = text.trim_start_matches('\u{feff}');
     Ok(serde_json::from_str(text)?)
+}
+
+/// Legge un file della cartella dati come byte, decifrandolo se serve.
+pub fn read_bytes(path: &Path) -> HubResult<Vec<u8>> {
+    crate::vault::open(fs::read(path)?)
+}
+
+/// Cifra i file ancora in chiaro (dopo l'attivazione della cifratura). Restituisce quanti ne ha convertiti.
+pub fn encrypt_all(root: &Path) -> HubResult<u32> {
+    fn walk(dir: &Path, out: &mut Vec<PathBuf>) {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for e in entries.flatten() {
+                let p = e.path();
+                let name = e.file_name().to_string_lossy().to_string();
+                if name.starts_with('.') {
+                    continue;
+                }
+                if p.is_dir() {
+                    walk(&p, out);
+                } else {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    let mut files = Vec::new();
+    for c in COLLECTIONS {
+        walk(&root.join(c), &mut files);
+    }
+    for d in ["settings", "trash", "conflicts", "attachments"] {
+        walk(&root.join(d), &mut files);
+    }
+    let mut n = 0;
+    for f in files {
+        let raw = fs::read(&f)?;
+        if crate::vault::is_encrypted_bytes(&raw) {
+            continue;
+        }
+        atomic_write(&f, &crate::vault::seal(&raw)?)?;
+        n += 1;
+    }
+    Ok(n)
 }
 
 fn rev_of(v: &Value) -> u64 {
@@ -130,7 +181,7 @@ pub fn ensure_structure(root: &Path) -> HubResult<()> {
     }
     let manifest = root.join("hub.json");
     if !manifest.exists() {
-        write_json(
+        write_json_plain(
             &manifest,
             &json!({ "app": "PersonalHub", "formatVersion": FORMAT_VERSION, "createdAt": chrono::Local::now().to_rfc3339() }),
         )?;
@@ -186,6 +237,9 @@ fn is_valid_item_file(name: &str) -> Option<String> {
 
 /// Legge tutte le collezioni in un'unica chiamata.
 pub fn load_all(root: &Path) -> HubResult<LoadResult> {
+    if crate::vault::is_sealed() {
+        return Err(HubError::new("sealed", "I dati sono cifrati: sblocca Personal Hub con la password"));
+    }
     let mut collections = Map::new();
     let mut issues = Vec::new();
     for c in COLLECTIONS {
@@ -412,7 +466,7 @@ pub fn foreign_lock(root: &Path, instance: &str) -> Option<LockInfo> {
 }
 
 pub fn write_lock(root: &Path, instance: &str) -> HubResult<()> {
-    write_json(
+    write_json_plain(
         &root.join(".lock"),
         &json!({ "app": "PersonalHub", "host": hostname(), "pid": std::process::id(), "instance": instance, "heartbeat": now_ms() }),
     )
@@ -446,7 +500,9 @@ pub fn copy_attachment(root: &Path, owner_id: &str, source: &Path) -> HubResult<
         target = dir.join(format!("{stem} ({n}){ext}"));
         n += 1;
     }
-    let size = fs::copy(source, &target)?;
+    let bytes = fs::read(source)?;
+    let size = bytes.len() as u64;
+    atomic_write(&target, &crate::vault::seal(&bytes)?)?;
     let file_name = target.file_name().and_then(|n| n.to_str()).unwrap_or(&safe).to_string();
     Ok(json!({ "name": file_name, "path": format!("attachments/{owner_id}/{file_name}"), "size": size }))
 }
@@ -474,7 +530,7 @@ pub fn save_image(root: &Path, owner_id: &str, file_name: &str, bytes: &[u8]) ->
     let stem = if stem.is_empty() { "immagine".to_string() } else { stem };
     let name = format!("{}-{}.{}", stem, now_ms(), ext);
     let rel = format!("attachments/{owner_id}/{name}");
-    atomic_write(&root.join(&rel), bytes)?;
+    atomic_write(&root.join(&rel), &crate::vault::seal(bytes)?)?;
     Ok(rel)
 }
 
@@ -485,7 +541,7 @@ pub fn write_preview(root: &Path, owner_id: &str, bytes: &[u8]) -> HubResult<Str
         return Err(HubError::new("too_large", "Anteprima troppo grande"));
     }
     let rel = format!("attachments/{owner_id}/preview.svg");
-    atomic_write(&root.join(&rel), bytes)?;
+    atomic_write(&root.join(&rel), &crate::vault::seal(bytes)?)?;
     Ok(rel)
 }
 
