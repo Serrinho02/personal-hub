@@ -534,6 +534,33 @@ pub fn save_image(root: &Path, owner_id: &str, file_name: &str, bytes: &[u8]) ->
     Ok(rel)
 }
 
+/// Salva un file qualsiasi (incollato o trascinato) tra gli allegati di un elemento.
+pub fn save_file(root: &Path, owner_id: &str, file_name: &str, bytes: &[u8]) -> HubResult<String> {
+    check_id(owner_id)?;
+    if bytes.len() > 100 * 1024 * 1024 {
+        return Err(HubError::new("too_large", "File troppo grande (massimo 100 MB)"));
+    }
+    let clean = |s: &str, max: usize| -> String {
+        s.chars()
+            .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' { c } else { '_' })
+            .take(max)
+            .collect::<String>()
+            .trim()
+            .to_string()
+    };
+    let p = Path::new(file_name);
+    let stem = clean(p.file_stem().and_then(|s| s.to_str()).unwrap_or("file"), 60);
+    let stem = if stem.is_empty() { "file".to_string() } else { stem };
+    let ext = p.extension().and_then(|e| e.to_str()).map(|e| clean(e, 10).to_lowercase()).filter(|e| !e.is_empty());
+    let name = match ext {
+        Some(e) => format!("{}-{}.{}", stem, now_ms(), e),
+        None => format!("{}-{}", stem, now_ms()),
+    };
+    let rel = format!("attachments/{owner_id}/{name}");
+    atomic_write(&root.join(&rel), &crate::vault::seal(bytes)?)?;
+    Ok(rel)
+}
+
 /// Anteprima SVG di un diagramma (sovrascritta a ogni salvataggio).
 pub fn write_preview(root: &Path, owner_id: &str, bytes: &[u8]) -> HubResult<String> {
     check_id(owner_id)?;

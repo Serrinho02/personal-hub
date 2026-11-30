@@ -6,7 +6,7 @@ import library from "./libraries/network.excalidrawlib.json";
 import { blobToDataUrl, svgToDataUrl, type CanvasHandle, type CanvasProps } from "./types";
 
 // Font serviti localmente (copiati in public/excalidraw): nessuna richiesta a CDN esterni
-(window as unknown as { EXCALIDRAW_ASSET_PATH: string }).EXCALIDRAW_ASSET_PATH = "/excalidraw/";
+(window as unknown as { EXCALIDRAW_ASSET_PATH: string }).EXCALIDRAW_ASSET_PATH = new URL("excalidraw/", document.baseURI).href;
 
 type Scene = { elements?: unknown[]; appState?: Record<string, unknown>; files?: Record<string, unknown> };
 

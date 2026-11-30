@@ -1,7 +1,7 @@
 /** Valori predefiniti e normalizzazione dei file letti da disco (tollera file modificati a mano). */
 import { nowLocal } from "./dates";
 import { newId } from "./ids";
-import type { Category, Collection, Diagram, HubEvent, InboxItem, Note, Priority, Project, Settings, Task } from "./types";
+import type { Category, Collection, Diagram, HubEvent, InboxItem, Note, Priority, Project, Settings, Task, PdfAnnotation } from "./types";
 
 const str = (v: unknown, d = ""): string => (typeof v === "string" ? v : d);
 const optStr = (v: unknown): string | undefined => (typeof v === "string" && v.trim() ? v : undefined);
@@ -68,6 +68,8 @@ export function normalizeTask(raw: Record<string, unknown>): Task {
       name: str(a.name, "allegato"),
       kind: a.kind === "file" ? "file" : "link",
       target: str(a.target),
+      mime: optStr(a.mime),
+      size: typeof a.size === "number" ? a.size : undefined,
     })),
     completedAt: optStr(raw.completedAt),
     snoozeCount: num(raw.snoozeCount, 0),
@@ -122,7 +124,7 @@ export function normalizeNote(raw: Record<string, unknown>): Note {
     ...base(raw),
     title: str(raw.title),
     body: str(raw.body),
-    kind: (["note", "meeting", "reference"].includes(str(raw.kind)) ? raw.kind : "note") as Note["kind"],
+    kind: (["note", "meeting", "reference", "folder", "pdf"].includes(str(raw.kind)) ? raw.kind : "note") as Note["kind"],
     projectId: optStr(raw.projectId),
     tags: strArr(raw.tags),
     pinned: bool(raw.pinned),
@@ -131,6 +133,11 @@ export function normalizeNote(raw: Record<string, unknown>): Note {
     parentId: optStr(raw.parentId),
     icon: optStr(raw.icon),
     order: typeof raw.order === "number" ? raw.order : undefined,
+    file:
+      raw.file && typeof raw.file === "object" && typeof (raw.file as { target?: unknown }).target === "string"
+        ? { target: String((raw.file as { target: string }).target), name: str((raw.file as { name?: unknown }).name, "documento.pdf"), size: typeof (raw.file as { size?: unknown }).size === "number" ? ((raw.file as { size: number }).size) : undefined }
+        : undefined,
+    annotations: Array.isArray(raw.annotations) ? (raw.annotations as PdfAnnotation[]).filter((a) => a && typeof a.page === "number" && typeof a.type === "string") : undefined,
   };
 }
 

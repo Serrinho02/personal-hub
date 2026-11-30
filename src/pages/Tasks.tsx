@@ -193,7 +193,7 @@ export function TasksPage() {
 
         <QuickAdd big autoFocus inputRef={inputRef} defaults={project ? { projectId: project.id } : undefined} placeholder={project ? `Nuova attività in ${project.name}…` : undefined} />
         <p className="mt-2 px-1 text-[11.5px] text-faint">
-          Invio per aggiungere · capisce «oggi», «domani alle 15», «venerdì», «ogni lunedì», <span className="font-medium">!alta</span>, <span className="font-medium">#progetto</span>, «ricordami…» · tasto <span className="font-medium">N</span> per tornare qui
+          <span className="font-medium">#</span> progetto · <span className="font-medium">!</span> o <span className="font-medium">-</span> quando ricevere il promemoria (Tab per completare) · capisce anche «domani alle 15», «ogni lunedì» · incolla o trascina immagini e file · tasto <span className="font-medium">N</span> per tornare qui
         </p>
 
         <div className="mt-6 flex items-center gap-2 overflow-x-auto pb-1">

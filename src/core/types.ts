@@ -6,7 +6,25 @@ export type LocalDateTime = string;
 export type Priority = 0 | 1 | 2 | 3 | 4; // nessuna, bassa, media, alta, urgente
 export type TaskStatus = "todo" | "doing" | "waiting" | "done" | "cancelled";
 export type ProjectStatus = "planned" | "active" | "paused" | "done" | "archived";
-export type NoteKind = "note" | "meeting" | "reference";
+export type NoteKind = "note" | "meeting" | "reference" | "folder" | "pdf";
+
+/** Annotazioni di un PDF, salvate a parte: il file originale non viene mai modificato. */
+export interface PdfAnnotation {
+  id: string;
+  page: number;
+  type: "highlight" | "ink" | "text" | "comment" | "cover";
+  color: string;
+  /** coordinate normalizzate 0..1 rispetto alla pagina */
+  rect?: { x: number; y: number; w: number; h: number };
+  /** evidenziazione del testo selezionato: un rettangolo per riga */
+  rects?: { x: number; y: number; w: number; h: number }[];
+  points?: { x: number; y: number }[];
+  width?: number;
+  text?: string;
+  /** dimensione del testo relativa all'altezza della pagina */
+  size?: number;
+  createdAt: string;
+}
 export type Collection = "tasks" | "projects" | "events" | "notes" | "inbox" | "diagrams";
 
 export interface Base {
@@ -46,6 +64,8 @@ export interface Attachment {
   kind: "link" | "file";
   /** URL per i link, percorso relativo alla cartella dati per i file. */
   target: string;
+  mime?: string;
+  size?: number;
 }
 
 export interface Waiting {
@@ -138,6 +158,9 @@ export interface Note extends Base {
   tags: string[];
   pinned: boolean;
   taskIds: string[];
+  /** per i PDF: il file allegato */
+  file?: { target: string; name: string; size?: number };
+  annotations?: PdfAnnotation[];
 }
 
 export interface InboxItem extends Base {

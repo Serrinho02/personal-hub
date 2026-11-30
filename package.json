@@ -10,8 +10,8 @@
     "test": "vitest run",
     "tauri": "tauri",
     "drawio": "node scripts/fetch-drawio.mjs",
-    "predev": "node scripts/fetch-drawio.mjs && node scripts/prepare-excalidraw.mjs",
-    "prebuild": "node scripts/fetch-drawio.mjs && node scripts/prepare-excalidraw.mjs"
+    "predev": "node scripts/fetch-drawio.mjs && node scripts/prepare-excalidraw.mjs && node scripts/prepare-pdfjs.mjs",
+    "prebuild": "node scripts/fetch-drawio.mjs && node scripts/prepare-excalidraw.mjs && node scripts/prepare-pdfjs.mjs"
   },
   "dependencies": {
     "@excalidraw/excalidraw": "^0.18.1",
@@ -35,6 +35,8 @@
     "clsx": "^2.1.1",
     "date-fns": "^4.4.0",
     "lucide-react": "^1.82.0",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "zustand": "^5.1.0"

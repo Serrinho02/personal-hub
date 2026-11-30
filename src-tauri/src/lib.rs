@@ -300,6 +300,15 @@ fn save_image(hub: State<Hub>, owner_id: String, file_name: String, data_base64:
 }
 
 #[tauri::command]
+fn save_file(hub: State<Hub>, owner_id: String, file_name: String, data_base64: String) -> HubResult<String> {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data_base64.as_bytes())
+        .map_err(|e| HubError::new("invalid", format!("File non valido: {e}")))?;
+    storage::save_file(&hub.root()?, &owner_id, &file_name, &bytes)
+}
+
+#[tauri::command]
 fn write_preview(hub: State<Hub>, owner_id: String, data_base64: String) -> HubResult<String> {
     use base64::Engine;
     let bytes = base64::engine::general_purpose::STANDARD
@@ -455,9 +464,21 @@ async fn vault_remember(app: AppHandle, password: String) -> HubResult<()> {
 }
 
 /// Serve le immagini della cartella allegati, decifrandole al volo (protocollo hubfile://).
-fn serve_file(app: &AppHandle, uri_path: &str) -> tauri::http::Response<Vec<u8>> {
+/// L'interfaccia legge gli allegati anche con fetch (PDF): il permesso CORS vale solo per l'app stessa.
+fn allowed_origin(origin: Option<&str>) -> &'static str {
+    match origin {
+        Some("http://tauri.localhost") => "http://tauri.localhost",
+        Some("https://tauri.localhost") => "https://tauri.localhost",
+        Some("tauri://localhost") => "tauri://localhost",
+        Some("http://localhost:1420") => "http://localhost:1420",
+        _ => "null",
+    }
+}
+
+fn serve_file(app: &AppHandle, uri_path: &str, origin: Option<&str>) -> tauri::http::Response<Vec<u8>> {
     use tauri::http::{Response, StatusCode};
-    let fail = |code: StatusCode| Response::builder().status(code).body(Vec::new()).unwrap();
+    let allow = allowed_origin(origin);
+    let fail = |code: StatusCode| Response::builder().status(code).header("Access-Control-Allow-Origin", allow).body(Vec::new()).unwrap();
     let rel = percent_decode(uri_path.trim_start_matches('/'));
     if !rel.starts_with("attachments/") {
         return fail(StatusCode::FORBIDDEN);
@@ -477,12 +498,15 @@ fn serve_file(app: &AppHandle, uri_path: &str) -> tauri::http::Response<Vec<u8>>
         "webp" => "image/webp",
         "bmp" => "image/bmp",
         "svg" => "image/svg+xml",
+        "pdf" => "application/pdf",
         _ => "application/octet-stream",
     };
     Response::builder()
         .status(StatusCode::OK)
         .header("Content-Type", mime)
         .header("Cache-Control", "no-store")
+        .header("Access-Control-Allow-Origin", allow)
+        .header("Vary", "Origin")
         .header("X-Content-Type-Options", "nosniff")
         .body(bytes)
         .unwrap()
@@ -853,7 +877,8 @@ pub fn run() {
     tauri::Builder::default()
         .register_uri_scheme_protocol("hubfile", |ctx, request| {
             let path = request.uri().path().to_string();
-            let r = serve_file(ctx.app_handle(), &path);
+            let origin = request.headers().get("Origin").and_then(|v| v.to_str().ok());
+            let r = serve_file(ctx.app_handle(), &path, origin);
             let (parts, body) = r.into_parts();
             tauri::http::Response::from_parts(parts, std::borrow::Cow::Owned(body))
         })
@@ -951,6 +976,7 @@ pub fn run() {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
+            save_file,
             vault_status,
             vault_enable,
             vault_unlock,

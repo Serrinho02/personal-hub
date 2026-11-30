@@ -1,6 +1,8 @@
 import clsx from "clsx";
 import { Bell, Copy, FileText, Plus, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
+import { filesFrom } from "../lib/files";
+import { AttachmentsPanel, attachFiles } from "./Attachments";
 import { addDaysISO, datePart, formatWhen, nowLocal, timePart, toLocalDT, todayISO } from "../core/dates";
 import { newId } from "../core/ids";
 import { blankTask } from "../core/model";
@@ -170,6 +172,7 @@ export function TaskEditor({ id }: { id: string }) {
   const addTask = useHub((s) => s.addTask);
   const addNote = useHub((s) => s.addNote);
   const openEditor = useUi((s) => s.openEditor);
+  const [dropping, setDropping] = useState(false);
   if (!task) return <div className="p-6 text-muted">Attività non trovata (forse eliminata).</div>;
   const update = (p: Partial<Task>) => updateTask(task.id, p);
   const done = task.status === "done" || task.status === "cancelled";
@@ -183,8 +186,35 @@ export function TaskEditor({ id }: { id: string }) {
     ["Tra una settimana", addDaysISO(today, 7)],
   ];
 
+  // incolla o trascina file in qualsiasi punto del pannello: diventano allegati
+  const takeFiles = (list: File[]) => attachFiles(task.id, list, useHub.getState().tasks[task.id]?.attachments ?? task.attachments, (attachments) => update({ attachments }));
   return (
-    <div className="flex h-full flex-col">
+    <div
+      className="relative flex h-full flex-col"
+      onPaste={(e) => {
+        const list = filesFrom(e.clipboardData);
+        if (list.length) {
+          e.preventDefault();
+          takeFiles(list);
+        }
+      }}
+      onDragOver={(e) => {
+        if (Array.from(e.dataTransfer.types).includes("Files")) {
+          e.preventDefault();
+          setDropping(true);
+        }
+      }}
+      onDragLeave={(e) => e.currentTarget === e.target && setDropping(false)}
+      onDrop={(e) => {
+        const list = filesFrom(e.dataTransfer);
+        setDropping(false);
+        if (list.length) {
+          e.preventDefault();
+          takeFiles(list);
+        }
+      }}
+    >
+      {dropping && <div className="pointer-events-none absolute inset-2 z-10 flex items-center justify-center rounded-2xl border-2 border-dashed border-accent bg-accent-soft/80 text-[14px] font-medium text-accent">Rilascia per allegare</div>}
       <div className="flex items-start gap-3 px-6 pb-4 pt-6">
         <div className="pt-2">
           <TaskCheck done={done} priority={task.priority} onToggle={() => (done ? reopen(task.id) : complete(task.id))} size={22} />
@@ -254,6 +284,9 @@ export function TaskEditor({ id }: { id: string }) {
           </Field>
           <Field label="Note">
             <BlurInput multiline rows={6} value={task.notes} onSave={(notes) => update({ notes })} placeholder="Dettagli, riferimenti, link…" />
+          </Field>
+          <Field label="Allegati">
+            <AttachmentsPanel ownerId={task.id} items={task.attachments} onChange={(attachments) => update({ attachments })} />
           </Field>
         </div>
       </div>

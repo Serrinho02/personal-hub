@@ -1,7 +1,8 @@
 import clsx from "clsx";
 import type { Editor } from "@tiptap/core";
-import { ChevronDown, ChevronRight, Download, FileText, FolderKanban, ListChecks, MoreHorizontal, NotebookPen, Pin, Plus, Search, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { ChevronDown, ChevronRight, Download, FileText, Folder, FolderInput, FolderKanban, FolderOpen, FolderPlus, ListChecks, Loader2, MoreHorizontal, NotebookPen, Pin, Plus, Search, Trash2, Upload } from "lucide-react";
+import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { EmojiPicker } from "../components/EmojiPicker";
 import { RichEditor } from "../components/editor/RichEditor";
 import { useParseContext } from "../components/hooks";
 import { taskFromParsed } from "../components/QuickAdd";
@@ -9,15 +10,51 @@ import { TaskRow } from "../components/TaskRow";
 import { Button, EmptyState, IconButton, Input, Menu, MenuItem, Select } from "../components/ui";
 import { relativeDay, todayISO } from "../core/dates";
 import { docToMarkdown, textToDoc, type PMNode } from "../core/markdown";
+import { ancestors, canMoveInto, descendants, isFolder, isPdfNote, movePatches, moveTargets, sortPages, type MoveDest } from "../core/notesTree";
 import { parseCapture } from "../core/parser";
 import { norm } from "../core/search";
 import type { Note } from "../core/types";
 import { asHubError, backend } from "../lib/backend";
+import { filesFrom, formatSize, isPdf, saveFiles } from "../lib/files";
 import { list, useHub } from "../store/hub";
 import { toast, useUi } from "../store/ui";
 
-const KIND_LABEL: Record<Note["kind"], string> = { note: "Nota", meeting: "Riunione", reference: "Riferimento" };
-const ICONS = ["📄", "📝", "📌", "💡", "📚", "🗂️", "🧠", "🎯", "🛠️", "🔒", "🔥", "🧪", "📊", "🗓️", "✅", "⚠️", "💬", "🌍", "✈️", "🏠", "🎓", "💼", "🧾", "⭐"];
+const PdfView = lazy(() => import("../components/pdf/PdfView"));
+
+const KIND_LABEL: Partial<Record<Note["kind"], string>> = { note: "Nota", meeting: "Riunione", reference: "Riferimento" };
+const DRAG_TYPE = "application/x-ph-note";
+
+// ------------------------------------------------------------------ azioni condivise dall'albero e dalle viste
+
+interface NotesActions {
+  all: Note[];
+  create(parent?: Note, inProject?: string, kind?: Note["kind"]): Promise<void>;
+  attachPdfs(files: File[], parent?: Note, inProject?: string): Promise<void>;
+  move(id: string, dest: MoveDest): Promise<void>;
+  remove(note: Note): Promise<void>;
+  select(id: string): void;
+}
+const NotesCtx = createContext<NotesActions | null>(null);
+const useNotes = () => useContext(NotesCtx)!;
+
+export function NoteIcon({ note, size = 13, open }: { note: Note; size?: number; open?: boolean }) {
+  if (note.icon) return <>{note.icon}</>;
+  if (isFolder(note)) return open ? <FolderOpen size={size} className="inline text-amber-500" /> : <Folder size={size} className="inline text-amber-500" />;
+  if (isPdfNote(note)) return <span className="inline-flex items-center rounded bg-red-500 px-[3px] text-[8px] font-bold leading-[12px] text-white">PDF</span>;
+  return <FileText size={size} className="inline text-muted" />;
+}
+
+/** Scelta di un PDF da disco (input nascosto). */
+function pickFiles(accept: string, multiple: boolean): Promise<File[]> {
+  return new Promise((resolve) => {
+    const inp = document.createElement("input");
+    inp.type = "file";
+    inp.accept = accept;
+    inp.multiple = multiple;
+    inp.onchange = () => resolve(Array.from(inp.files ?? []));
+    inp.click();
+  });
+}
 
 // ------------------------------------------------------------------ stato di apertura dell'albero (solo interfaccia)
 
@@ -31,6 +68,7 @@ function useExpanded() {
   });
   const toggle = (id: string, force?: boolean) =>
     setOpen((s) => {
+      if (force !== undefined && s.has(id) === force) return s;
       const n = new Set(s);
       if (force ?? !n.has(id)) n.add(id);
       else n.delete(id);
@@ -44,19 +82,108 @@ function useExpanded() {
   return { open, toggle };
 }
 
-const sortPages = (a: Note, b: Note) => Number(b.pinned) - Number(a.pinned) || (a.order ?? 0) - (b.order ?? 0) || (a.title || "~").localeCompare(b.title || "~", "it");
+/** Menu «+» di una cartella o pagina: nuova pagina, nuova cartella, PDF. */
+function AddMenuItems({ parent, inProject, close }: { parent?: Note; inProject?: string; close: () => void }) {
+  const { create, attachPdfs } = useNotes();
+  return (
+    <>
+      <MenuItem icon={<FileText size={14} />} onClick={() => (close(), create(parent, inProject))}>
+        {parent ? "Nuova pagina qui dentro" : "Nuova pagina"}
+      </MenuItem>
+      <MenuItem icon={<FolderPlus size={14} />} onClick={() => (close(), create(parent, inProject, "folder"))}>
+        Nuova cartella
+      </MenuItem>
+      <MenuItem
+        icon={<Upload size={14} />}
+        onClick={async () => {
+          close();
+          const f = await pickFiles("application/pdf,.pdf", true);
+          if (f.length) await attachPdfs(f, parent, inProject);
+        }}
+      >
+        Allega PDF…
+      </MenuItem>
+    </>
+  );
+}
 
-function TreeNode({ note, all, depth, selected, onSelect, onCreate, expanded }: { note: Note; all: Note[]; depth: number; selected?: string; onSelect: (id: string) => void; onCreate: (parent: Note) => void; expanded: ReturnType<typeof useExpanded> }) {
+/** Destinazione di trascinamento: elementi dell'albero e file PDF da Esplora risorse. */
+function useDropTarget(onNote: (id: string) => void, onFiles?: (files: File[]) => void, accepts?: (id: string | null) => boolean) {
+  const [over, setOver] = useState(false);
+  const isNote = (e: React.DragEvent) => e.dataTransfer.types.includes(DRAG_TYPE);
+  const isFile = (e: React.DragEvent) => !!onFiles && e.dataTransfer.types.includes("Files");
+  return {
+    over,
+    props: {
+      onDragOver: (e: React.DragEvent) => {
+        if (!isNote(e) && !isFile(e)) return;
+        if (isNote(e) && accepts && !accepts(dragging.id)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        e.dataTransfer.dropEffect = "move";
+        if (!over) setOver(true);
+      },
+      onDragLeave: (e: React.DragEvent) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(false);
+      },
+      onDrop: (e: React.DragEvent) => {
+        setOver(false);
+        if (isNote(e)) {
+          e.preventDefault();
+          e.stopPropagation();
+          const id = e.dataTransfer.getData(DRAG_TYPE);
+          if (id) onNote(id);
+        } else if (isFile(e)) {
+          e.preventDefault();
+          e.stopPropagation();
+          onFiles!(filesFrom(e.dataTransfer));
+        }
+      },
+    },
+  };
+}
+/** Elemento trascinato in questo momento (i dati del trascinamento non sono leggibili durante dragover). */
+const dragging: { id: string | null } = { id: null };
+
+function TreeNode({ note, depth, selected, expanded }: { note: Note; depth: number; selected?: string; expanded: ReturnType<typeof useExpanded> }) {
+  const { all, select, move, attachPdfs } = useNotes();
   const children = all.filter((n) => n.parentId === note.id).sort(sortPages);
   const isOpen = expanded.open.has(note.id);
+  const container = !isPdfNote(note);
+  const drop = useDropTarget(
+    (id) => {
+      move(id, { parentId: note.id });
+      expanded.toggle(note.id, true);
+    },
+    container ? (files) => (expanded.toggle(note.id, true), attachPdfs(files, note)) : undefined,
+    (id) => container && !!id && canMoveInto(id, note.id, all),
+  );
   return (
     <>
       <div
-        role="button"
+        role="treeitem"
+        aria-selected={selected === note.id}
+        aria-expanded={children.length ? isOpen : undefined}
         tabIndex={0}
-        onClick={() => onSelect(note.id)}
-        onKeyDown={(e) => e.key === "Enter" && onSelect(note.id)}
-        className={clsx("group flex h-7 cursor-default items-center gap-1 rounded-md pr-1 text-[13px]", selected === note.id ? "bg-accent-soft font-medium text-accent" : "hover:bg-hover")}
+        draggable
+        data-note={note.id}
+        onDragStart={(e) => {
+          e.dataTransfer.setData(DRAG_TYPE, note.id);
+          e.dataTransfer.effectAllowed = "move";
+          dragging.id = note.id;
+        }}
+        onDragEnd={() => (dragging.id = null)}
+        {...drop.props}
+        onClick={() => {
+          select(note.id);
+          if (isFolder(note)) expanded.toggle(note.id, true);
+        }}
+        onKeyDown={(e) => e.key === "Enter" && select(note.id)}
+        className={clsx(
+          "group flex h-7 cursor-default items-center gap-1 rounded-md pr-1 text-[13px]",
+          selected === note.id ? "bg-accent-soft font-medium text-accent" : "hover:bg-hover",
+          drop.over && "bg-accent-soft ring-2 ring-accent/60",
+        )}
         style={{ paddingLeft: 4 + depth * 14 }}
       >
         <button
@@ -70,45 +197,192 @@ function TreeNode({ note, all, depth, selected, onSelect, onCreate, expanded }: 
         >
           {isOpen ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
         </button>
-        <span className="w-5 shrink-0 text-center text-[13px]">{note.icon ?? <FileText size={13} className="inline text-muted" />}</span>
-        <span className="flex-1 truncate">{note.title || "Senza titolo"}</span>
+        <span className="w-5 shrink-0 text-center text-[13px]">
+          <NoteIcon note={note} open={isOpen} />
+        </span>
+        <span className="flex-1 truncate">{note.title || (isFolder(note) ? "Nuova cartella" : "Senza titolo")}</span>
         {note.pinned && <Pin size={11} className="shrink-0 text-accent" />}
-        <button
-          type="button"
-          title="Aggiungi sottopagina"
-          aria-label="Aggiungi sottopagina"
-          onClick={(e) => {
-            e.stopPropagation();
-            expanded.toggle(note.id, true);
-            onCreate(note);
-          }}
-          className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted opacity-0 hover:bg-panel-2 group-hover:opacity-100"
-        >
-          <Plus size={13} />
-        </button>
+        {container && (
+          <span onClick={(e) => e.stopPropagation()} className="opacity-0 group-hover:opacity-100">
+            <Menu
+              width={220}
+              trigger={(open) => (
+                <button type="button" title="Aggiungi dentro" aria-label="Aggiungi dentro" onClick={() => (expanded.toggle(note.id, true), open())} className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted hover:bg-panel-2">
+                  <Plus size={13} />
+                </button>
+              )}
+            >
+              {(close) => <AddMenuItems parent={note} close={close} />}
+            </Menu>
+          </span>
+        )}
       </div>
-      {isOpen && children.map((c) => <TreeNode key={c.id} note={c} all={all} depth={depth + 1} selected={selected} onSelect={onSelect} onCreate={onCreate} expanded={expanded} />)}
+      {isOpen && children.map((c) => <TreeNode key={c.id} note={c} depth={depth + 1} selected={selected} expanded={expanded} />)}
+    </>
+  );
+}
+
+/** Intestazione di sezione dell'albero (Pagine / progetto): accetta elementi trascinati, che vanno al primo livello. */
+function SectionHeader({ label, projectId, color }: { label: string; projectId?: string; color?: string }) {
+  const { move, attachPdfs } = useNotes();
+  const drop = useDropTarget(
+    (id) => move(id, { projectId }),
+    (files) => attachPdfs(files, undefined, projectId),
+  );
+  return (
+    <div {...drop.props} data-section={projectId ?? "none"} className={clsx("group flex items-center gap-1.5 rounded-md px-2 pb-1 pt-3 text-[10.5px] font-semibold uppercase tracking-wide text-faint", drop.over && "bg-accent-soft text-accent")}>
+      {color && <span className="h-2 w-2 rounded-full" style={{ background: color }} />}
+      <span className="flex-1 truncate">{label}</span>
+      <Menu
+        width={220}
+        align="right"
+        trigger={(open) => (
+          <button type="button" title={`Aggiungi in ${label}`} aria-label={`Aggiungi in ${label}`} onClick={open} className="opacity-0 group-hover:opacity-100">
+            <Plus size={12} />
+          </button>
+        )}
+      >
+        {(close) => <AddMenuItems inProject={projectId} close={close} />}
+      </Menu>
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ intestazione comune a pagina, cartella e PDF
+
+function MoveMenuItems({ note, close }: { note: Note; close: () => void }) {
+  const { all, move } = useNotes();
+  const projects = useHub((s) => s.projects);
+  const groups: { id?: string; name: string; color?: string }[] = [{ name: "Senza progetto" }, ...list(projects).filter((p) => p.status !== "archived" || p.id === note.projectId).sort((a, b) => a.name.localeCompare(b.name)).map((p) => ({ id: p.id, name: p.name, color: p.color }))];
+  const go = (dest: MoveDest) => (close(), move(note.id, dest));
+  return (
+    <div className="max-h-80 overflow-y-auto">
+      {groups.map((g) => (
+        <div key={g.id ?? "none"}>
+          <MenuItem onClick={() => go({ projectId: g.id })}>
+            <span className="flex items-center gap-1.5 font-medium">
+              {g.color ? <span className="h-2 w-2 rounded-full" style={{ background: g.color }} /> : <NotebookPen size={12} />}
+              {g.name}
+              {!note.parentId && (note.projectId ?? "") === (g.id ?? "") && <span className="text-[11px] font-normal text-faint">(qui)</span>}
+            </span>
+          </MenuItem>
+          {moveTargets(note.id, all, g.id)
+            .filter((t) => !isPdfNote(t.note))
+            .map((t) => (
+              <MenuItem key={t.note.id} onClick={() => go({ parentId: t.note.id })}>
+                <span className="flex items-center gap-1.5 truncate" style={{ paddingLeft: 12 + t.depth * 12 }}>
+                  <span className="w-4 text-center">
+                    <NoteIcon note={t.note} size={12} />
+                  </span>
+                  <span className="truncate">{t.note.title || "Senza titolo"}</span>
+                  {note.parentId === t.note.id && <span className="text-[11px] text-faint">(qui)</span>}
+                </span>
+              </MenuItem>
+            ))}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function NoteHeader({ note, actions, extraMenu, onTitleEnter, children }: { note: Note; actions?: ReactNode; extraMenu?: (close: () => void) => ReactNode; onTitleEnter?: () => void; children?: ReactNode }) {
+  const { remove, select } = useNotes();
+  const notes = useHub((s) => s.notes);
+  const projects = useHub((s) => s.projects);
+  const update = useHub((s) => s.updateNote);
+  const navigate = useUi((s) => s.navigate);
+  const [title, setTitle] = useState(note.title);
+  useEffect(() => setTitle(note.title), [note.id, note.title]);
+  const crumbs = ancestors(note, notes);
+  const project = note.projectId ? projects[note.projectId] : undefined;
+  const what = isFolder(note) ? "cartella" : isPdfNote(note) ? "PDF" : "pagina";
+  return (
+    <>
+      <div className="mb-6 flex items-center gap-1 text-[12px] text-muted">
+        {project && (
+          <button type="button" className="flex items-center gap-1 rounded px-1 hover:bg-hover" onClick={() => navigate({ page: "project", id: project.id })}>
+            <FolderKanban size={12} /> {project.name}
+          </button>
+        )}
+        {crumbs.map((c) => (
+          <span key={c.id} className="flex items-center gap-1">
+            {(project || crumbs[0] !== c) && <span className="text-faint">/</span>}
+            <button type="button" className="flex items-center gap-1 rounded px-1 hover:bg-hover" onClick={() => select(c.id)}>
+              <NoteIcon note={c} size={12} /> {c.title || "Senza titolo"}
+            </button>
+          </span>
+        ))}
+        <div className="flex-1" />
+        {actions}
+        <IconButton title={note.pinned ? "Togli da in evidenza" : "Metti in evidenza"} onClick={() => update(note.id, { pinned: !note.pinned })} className={note.pinned ? "text-accent" : ""}>
+          <Pin size={14} />
+        </IconButton>
+        <Menu
+          align="right"
+          width={290}
+          trigger={(open) => (
+            <IconButton title="Sposta in…" onClick={open}>
+              <FolderInput size={15} />
+            </IconButton>
+          )}
+        >
+          {(close) => (
+            <>
+              <div className="px-2 pb-1 pt-1.5 text-[10.5px] font-semibold uppercase tracking-wide text-faint">Sposta in…</div>
+              <MoveMenuItems note={note} close={close} />
+            </>
+          )}
+        </Menu>
+        <Menu
+          align="right"
+          width={250}
+          trigger={(open) => (
+            <IconButton title="Altre azioni" onClick={open}>
+              <MoreHorizontal size={15} />
+            </IconButton>
+          )}
+        >
+          {(close) => (
+            <>
+              {extraMenu?.(close)}
+              <MenuItem danger icon={<Trash2 size={14} />} onClick={() => (close(), remove(note))}>
+                Elimina {what}
+              </MenuItem>
+            </>
+          )}
+        </Menu>
+      </div>
+
+      <EmojiPicker
+        value={note.icon}
+        onChange={(icon) => update(note.id, { icon })}
+        trigger={(open) => (
+          <button type="button" onClick={open} title="Cambia icona" aria-label="Cambia icona" className="mb-2 flex h-14 w-14 items-center justify-center rounded-lg text-[40px] leading-none hover:bg-hover">
+            {note.icon ?? (isFolder(note) ? <Folder size={36} className="text-amber-500/70" /> : isPdfNote(note) ? <span className="rounded-md bg-red-500 px-1.5 py-0.5 text-[15px] font-bold text-white">PDF</span> : <FileText size={36} className="text-faint" />)}
+          </button>
+        )}
+      />
+      <input
+        value={title}
+        onChange={(e) => setTitle(e.target.value)}
+        onBlur={() => title !== note.title && update(note.id, { title })}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            (e.target as HTMLInputElement).blur();
+            onTitleEnter?.();
+          }
+        }}
+        placeholder={isFolder(note) ? "Nome della cartella" : "Senza titolo"}
+        className="w-full bg-transparent text-[34px] font-bold leading-tight tracking-tight outline-none placeholder:text-faint/70"
+        aria-label={`Titolo ${isFolder(note) ? "della cartella" : isPdfNote(note) ? "del PDF" : "della pagina"}`}
+      />
+      {children}
     </>
   );
 }
 
 // ------------------------------------------------------------------ pagina
-
-function ancestors(note: Note, map: Record<string, Note>): Note[] {
-  const out: Note[] = [];
-  let cur = note.parentId ? map[note.parentId] : undefined;
-  let guard = 0;
-  while (cur && guard++ < 20) {
-    out.unshift(cur);
-    cur = cur.parentId ? map[cur.parentId] : undefined;
-  }
-  return out;
-}
-
-function descendants(id: string, all: Note[]): Note[] {
-  const kids = all.filter((n) => n.parentId === id);
-  return kids.flatMap((k) => [k, ...descendants(k.id, all)]);
-}
 
 /** Voci di checklist collegate ad attività: tiene allineati spunta e stato. */
 function syncLinkedItems(editor: Editor, tasks: ReturnType<typeof useHub.getState>["tasks"], fromEditor: boolean) {
@@ -130,27 +404,37 @@ function syncLinkedItems(editor: Editor, tasks: ReturnType<typeof useHub.getStat
   }
 }
 
-function PageView({ note, onNavigate, onCreateChild }: { note: Note; onNavigate: (id: string) => void; onCreateChild: (parent: Note) => void }) {
-  const notes = useHub((s) => s.notes);
+function ChildList({ items, title }: { items: Note[]; title: string }) {
+  const { select } = useNotes();
+  if (!items.length) return null;
+  return (
+    <div className="mt-6 border-t border-line pt-3">
+      <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted">{title}</div>
+      {items.map((c) => (
+        <button key={c.id} type="button" onClick={() => select(c.id)} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13.5px] hover:bg-hover">
+          <span className="w-5 text-center">
+            <NoteIcon note={c} />
+          </span>
+          <span className="underline decoration-line underline-offset-4">{c.title || "Senza titolo"}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function PageView({ note }: { note: Note }) {
+  const { all, create } = useNotes();
   const tasks = useHub((s) => s.tasks);
   const projects = useHub((s) => s.projects);
   const update = useHub((s) => s.updateNote);
-  const remove = useHub((s) => s.remove);
   const addTask = useHub((s) => s.addTask);
-  const navigate = useUi((s) => s.navigate);
-  const confirm = useUi((s) => s.confirm);
   const ctx = useParseContext();
-  const [title, setTitle] = useState(note.title);
   const [editor, setEditor] = useState<Editor | null>(null);
   const [openTodos, setOpenTodos] = useState(0);
-  const all = useMemo(() => list(notes), [notes]);
   const doc = useMemo(() => (note.doc ?? (note.body ? textToDoc(note.body) : undefined)) as PMNode | undefined, [note.doc, note.body]);
   const children = all.filter((n) => n.parentId === note.id).sort(sortPages);
-  const crumbs = ancestors(note, notes);
   const linked = note.taskIds.map((id) => tasks[id]).filter(Boolean);
   const project = note.projectId ? projects[note.projectId] : undefined;
-
-  useEffect(() => setTitle(note.title), [note.id, note.title]);
 
   const countTodos = useCallback((ed: Editor) => {
     let n = 0;
@@ -195,161 +479,69 @@ function PageView({ note, onNavigate, onCreateChild }: { note: Note; onNavigate:
     toast("success", `${created.length} ${created.length === 1 ? "attività creata" : "attività create"} dalla pagina`);
   };
 
-  const deletePage = async () => {
-    const sub = descendants(note.id, all);
-    if (sub.length && !(await confirm({ title: "Eliminare la pagina?", message: `Verranno spostate nel cestino anche ${sub.length} sottopagine.`, confirmLabel: "Elimina", danger: true }))) return;
-    for (const s of sub.reverse()) await remove("notes", s.id);
-    await remove("notes", note.id, "Pagina");
-    onNavigate(note.parentId ?? "");
-  };
-
   return (
     <div className="h-full overflow-y-auto">
       <div className="mx-auto max-w-[820px] px-12 pb-16 pt-6">
-        <div className="mb-6 flex items-center gap-1 text-[12px] text-muted">
-          {project && (
-            <button type="button" className="flex items-center gap-1 rounded px-1 hover:bg-hover" onClick={() => navigate({ page: "project", id: project.id })}>
-              <FolderKanban size={12} /> {project.name}
-            </button>
-          )}
-          {crumbs.map((c) => (
-            <span key={c.id} className="flex items-center gap-1">
-              {(project || crumbs[0] !== c) && <span className="text-faint">/</span>}
-              <button type="button" className="rounded px-1 hover:bg-hover" onClick={() => onNavigate(c.id)}>
-                {c.icon} {c.title || "Senza titolo"}
-              </button>
-            </span>
-          ))}
-          <div className="flex-1" />
-          {openTodos > 0 && (
-            <Button size="sm" onClick={extractTasks} title="Crea un'attività per ogni voce di checklist non spuntata">
-              <ListChecks size={13} /> Crea {openTodos} {openTodos === 1 ? "attività" : "attività"}
-            </Button>
-          )}
-          <IconButton title={note.pinned ? "Togli da in evidenza" : "Metti in evidenza"} onClick={() => update(note.id, { pinned: !note.pinned })} className={note.pinned ? "text-accent" : ""}>
-            <Pin size={14} />
-          </IconButton>
-          <Menu
-            align="right"
-            width={250}
-            trigger={(open) => (
-              <IconButton title="Altre azioni" onClick={open}>
-                <MoreHorizontal size={15} />
-              </IconButton>
-            )}
-          >
-            {(close) => (
-              <>
-                <MenuItem icon={<Plus size={14} />} onClick={() => (close(), onCreateChild(note))}>
-                  Aggiungi sottopagina
-                </MenuItem>
-                <MenuItem
-                  icon={<Download size={14} />}
-                  onClick={async () => {
-                    close();
-                    const md = docToMarkdown((editor?.getJSON() as PMNode) ?? doc, note.title);
-                    const name = `${(note.title || "pagina").replace(/[<>:"/\\|?*]/g, "_")}.md`;
-                    try {
-                      if (await backend().exportText(name, md)) toast("success", "Pagina esportata in Markdown");
-                    } catch (e) {
-                      toast("error", asHubError(e).message);
-                    }
-                  }}
-                >
-                  Esporta in Markdown
-                </MenuItem>
-                <div className="px-2 pb-1 pt-2 text-[10.5px] font-semibold uppercase tracking-wide text-faint">Sposta sotto</div>
-                <div className="max-h-48 overflow-y-auto">
-                  <MenuItem onClick={() => (close(), update(note.id, { parentId: undefined }))}>— Nessuna pagina (livello principale)</MenuItem>
-                  {all
-                    .filter((n) => n.id !== note.id && !descendants(note.id, all).some((d) => d.id === n.id) && (n.projectId ?? "") === (note.projectId ?? ""))
-                    .sort(sortPages)
-                    .map((n) => (
-                      <MenuItem key={n.id} onClick={() => (close(), update(note.id, { parentId: n.id }))}>
-                        {n.icon ?? "📄"} {n.title || "Senza titolo"}
-                      </MenuItem>
-                    ))}
-                </div>
-                <div className="my-1 border-t border-line" />
-                <MenuItem danger icon={<Trash2 size={14} />} onClick={() => (close(), deletePage())}>
-                  Elimina pagina
-                </MenuItem>
-              </>
-            )}
-          </Menu>
-        </div>
-
-        <Menu
-          width={268}
-          trigger={(open) => (
-            <button type="button" onClick={open} title="Cambia icona" className="mb-2 flex h-14 w-14 items-center justify-center rounded-lg text-[40px] leading-none hover:bg-hover">
-              {note.icon ?? <FileText size={36} className="text-faint" />}
-            </button>
+        <NoteHeader
+          note={note}
+          onTitleEnter={() => editor?.commands.focus("start")}
+          actions={
+            openTodos > 0 && (
+              <Button size="sm" onClick={extractTasks} title="Crea un'attività per ogni voce di checklist non spuntata">
+                <ListChecks size={13} /> Crea {openTodos} attività
+              </Button>
+            )
+          }
+          extraMenu={(close) => (
+            <>
+              <MenuItem icon={<Plus size={14} />} onClick={() => (close(), create(note))}>
+                Aggiungi sottopagina
+              </MenuItem>
+              <MenuItem
+                icon={<Download size={14} />}
+                onClick={async () => {
+                  close();
+                  const md = docToMarkdown((editor?.getJSON() as PMNode) ?? doc, note.title);
+                  const name = `${(note.title || "pagina").replace(/[<>:"/\\|?*]/g, "_")}.md`;
+                  try {
+                    if (await backend().exportText(name, md)) toast("success", "Pagina esportata in Markdown");
+                  } catch (e) {
+                    toast("error", asHubError(e).message);
+                  }
+                }}
+              >
+                Esporta in Markdown
+              </MenuItem>
+              <div className="my-1 border-t border-line" />
+            </>
           )}
         >
-          {(close) => (
-            <div className="p-1">
-              <div className="grid grid-cols-8 gap-0.5">
-                {ICONS.map((i) => (
-                  <button key={i} type="button" className="h-8 rounded text-[18px] hover:bg-hover" onClick={() => (update(note.id, { icon: i }), close())}>
-                    {i}
-                  </button>
-                ))}
-              </div>
-              <button type="button" className="mt-1 w-full rounded px-2 py-1 text-left text-[12px] text-muted hover:bg-hover" onClick={() => (update(note.id, { icon: undefined }), close())}>
-                Rimuovi icona
-              </button>
-            </div>
-          )}
-        </Menu>
-        <input
-          value={title}
-          onChange={(e) => setTitle(e.target.value)}
-          onBlur={() => title !== note.title && update(note.id, { title })}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") {
-              e.preventDefault();
-              (e.target as HTMLInputElement).blur();
-              editor?.commands.focus("start");
-            }
-          }}
-          placeholder="Senza titolo"
-          className="w-full bg-transparent text-[34px] font-bold leading-tight tracking-tight outline-none placeholder:text-faint/70"
-          aria-label="Titolo della pagina"
-        />
-        <div className="mb-5 mt-3 flex flex-wrap items-center gap-2 border-b border-line pb-4 text-[12.5px]">
-          <Select value={note.kind} onChange={(e) => update(note.id, { kind: e.target.value as Note["kind"] })} className="h-7 w-32 text-[12px]">
-            {Object.entries(KIND_LABEL).map(([k, v]) => (
-              <option key={k} value={k}>
-                {v}
-              </option>
-            ))}
-          </Select>
-          <Select value={note.projectId ?? ""} onChange={(e) => update(note.id, { projectId: e.target.value || undefined, parentId: undefined })} className="h-7 w-56 text-[12px]">
-            <option value="">Nessun progetto</option>
-            {list(projects)
-              .filter((p) => p.status !== "archived" || p.id === note.projectId)
-              .map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
+          <div className="mb-5 mt-3 flex flex-wrap items-center gap-2 border-b border-line pb-4 text-[12.5px]">
+            <Select value={note.kind} onChange={(e) => update(note.id, { kind: e.target.value as Note["kind"] })} className="h-7 w-32 text-[12px]">
+              {Object.entries(KIND_LABEL).map(([k, v]) => (
+                <option key={k} value={k}>
+                  {v}
                 </option>
               ))}
-          </Select>
-          <Input
-            key={note.id + note.tags.join()}
-            defaultValue={note.tags.join(", ")}
-            placeholder="Tag, separati da virgola"
-            className="h-7 w-56 text-[12px]"
-            onBlur={(e) => {
-              const tags = e.target.value
-                .split(",")
-                .map((t) => t.trim().replace(/^#/, ""))
-                .filter(Boolean);
-              if (tags.join() !== note.tags.join()) update(note.id, { tags });
-            }}
-          />
-          <span className="ml-auto text-[11px] text-faint">modificata {relativeDay(note.updatedAt.slice(0, 10), todayISO()).toLowerCase()} {note.updatedAt.slice(11, 16)}</span>
-        </div>
+            </Select>
+            <Input
+              key={note.id + note.tags.join()}
+              defaultValue={note.tags.join(", ")}
+              placeholder="Tag, separati da virgola"
+              className="h-7 w-56 text-[12px]"
+              onBlur={(e) => {
+                const tags = e.target.value
+                  .split(",")
+                  .map((t) => t.trim().replace(/^#/, ""))
+                  .filter(Boolean);
+                if (tags.join() !== note.tags.join()) update(note.id, { tags });
+              }}
+            />
+            <span className="ml-auto text-[11px] text-faint">
+              modificata {relativeDay(note.updatedAt.slice(0, 10), todayISO()).toLowerCase()} {note.updatedAt.slice(11, 16)}
+            </span>
+          </div>
+        </NoteHeader>
 
         <RichEditor
           key={note.id}
@@ -362,17 +554,7 @@ function PageView({ note, onNavigate, onCreateChild }: { note: Note; onNavigate:
           }}
         />
 
-        {children.length > 0 && (
-          <div className="mt-6 border-t border-line pt-3">
-            <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted">Sottopagine</div>
-            {children.map((c) => (
-              <button key={c.id} type="button" onClick={() => onNavigate(c.id)} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13.5px] hover:bg-hover">
-                <span className="w-5 text-center">{c.icon ?? "📄"}</span>
-                <span className="underline decoration-line underline-offset-4">{c.title || "Senza titolo"}</span>
-              </button>
-            ))}
-          </div>
-        )}
+        <ChildList items={children} title="Sottopagine" />
         {linked.length > 0 && (
           <div className="mt-6 border-t border-line pt-3">
             <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted">Attività collegate</div>
@@ -386,26 +568,139 @@ function PageView({ note, onNavigate, onCreateChild }: { note: Note; onNavigate:
   );
 }
 
-// ------------------------------------------------------------------ spazio di lavoro (albero + pagina)
+// ------------------------------------------------------------------ cartella
+
+function FolderView({ note }: { note: Note }) {
+  const { all, select, move, attachPdfs } = useNotes();
+  const children = all.filter((n) => n.parentId === note.id).sort(sortPages);
+  const drop = useDropTarget(
+    (id) => move(id, { parentId: note.id }),
+    (files) => attachPdfs(files, note),
+    (id) => !!id && canMoveInto(id, note.id, all),
+  );
+  return (
+    <div className="relative h-full overflow-y-auto" {...drop.props}>
+      <div className="mx-auto max-w-[820px] px-12 pb-16 pt-6">
+        <NoteHeader note={note}>
+          <div className="mb-5 mt-3 flex flex-wrap items-center gap-2 border-b border-line pb-4">
+            <Menu width={220} trigger={(open) => <Button size="sm" variant="primary" onClick={open}><Plus size={13} /> Aggiungi</Button>}>
+              {(close) => <AddMenuItems parent={note} close={close} />}
+            </Menu>
+            <span className="text-[12px] text-faint">
+              {children.length} {children.length === 1 ? "elemento" : "elementi"} · trascina qui pagine, cartelle o file PDF
+            </span>
+          </div>
+        </NoteHeader>
+        {children.length === 0 ? (
+          <div className="rounded-xl border-2 border-dashed border-line px-6 py-12 text-center text-[13px] text-muted">
+            Cartella vuota. Aggiungi una pagina, una sottocartella o trascina qui un PDF.
+          </div>
+        ) : (
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-3">
+            {children.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                draggable
+                onDragStart={(e) => {
+                  e.dataTransfer.setData(DRAG_TYPE, c.id);
+                  dragging.id = c.id;
+                }}
+                onDragEnd={() => (dragging.id = null)}
+                onClick={() => select(c.id)}
+                className="card flex flex-col items-start gap-2 p-3 text-left transition hover:-translate-y-0.5 hover:shadow-md"
+              >
+                <span className="text-[26px] leading-none">
+                  <NoteIcon note={c} size={24} />
+                </span>
+                <span className="w-full truncate text-[13.5px] font-medium">{c.title || "Senza titolo"}</span>
+                <span className="line-clamp-2 text-[11.5px] text-muted">
+                  {isFolder(c) ? `${all.filter((n) => n.parentId === c.id).length} elementi` : isPdfNote(c) ? `PDF ${formatSize(c.file?.size)}${c.annotations?.length ? ` · ${c.annotations.length} annotazioni` : ""}` : c.body || "Pagina vuota"}
+                </span>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      {drop.over && <div className="pointer-events-none absolute inset-3 rounded-2xl border-2 border-dashed border-accent bg-accent-soft/40" />}
+    </div>
+  );
+}
+
+// ------------------------------------------------------------------ spazio di lavoro (albero + vista)
 
 export function NotesWorkspace({ projectId, selectedId, onSelect }: { projectId?: string; selectedId?: string; onSelect: (id: string) => void }) {
   const notes = useHub((s) => s.notes);
   const projects = useHub((s) => s.projects);
   const addNote = useHub((s) => s.addNote);
+  const updateNote = useHub((s) => s.updateNote);
+  const removeItem = useHub((s) => s.remove);
+  const confirm = useUi((s) => s.confirm);
   const expanded = useExpanded();
   const [q, setQ] = useState("");
-  const all = useMemo(() => list(notes).filter((n) => !projectId || n.projectId === projectId), [notes, projectId]);
+  const [busy, setBusy] = useState(false);
+  const everything = useMemo(() => list(notes), [notes]);
+  const all = useMemo(() => everything.filter((n) => !projectId || n.projectId === projectId), [everything, projectId]);
   const current = selectedId ? notes[selectedId] : undefined;
 
-  const create = async (parent?: Note, inProject?: string) => {
-    const n = await addNote({ title: "", parentId: parent?.id, projectId: parent?.projectId ?? inProject ?? projectId, order: Date.now() });
-    if (n) onSelect(n.id);
+  const actions: NotesActions = {
+    all,
+    select: onSelect,
+    async create(parent, inProject, kind = "note") {
+      if (parent) expanded.toggle(parent.id, true);
+      const n = await addNote({ title: kind === "folder" ? "Nuova cartella" : "", kind, parentId: parent?.id, projectId: parent ? parent.projectId : (inProject ?? projectId), order: Date.now() });
+      if (n) onSelect(n.id);
+    },
+    async attachPdfs(files, parent, inProject) {
+      const pdfs = files.filter((f) => isPdf({ name: f.name, mime: f.type }));
+      if (!pdfs.length) {
+        if (files.length) toast("error", "Qui si possono trascinare solo file PDF (le immagini vanno incollate dentro una pagina)");
+        return;
+      }
+      if (parent) expanded.toggle(parent.id, true);
+      setBusy(true);
+      let last: Note | null = null;
+      try {
+        for (const f of pdfs) {
+          const n = await addNote({ title: f.name.replace(/\.pdf$/i, ""), kind: "pdf", parentId: parent?.id, projectId: parent ? parent.projectId : (inProject ?? projectId), order: Date.now(), annotations: [] });
+          if (!n) continue;
+          const [att] = await saveFiles(n.id, [f]);
+          await updateNote(n.id, { file: { target: att.target, name: att.name, size: att.size } });
+          last = n;
+        }
+        if (last) {
+          onSelect(last.id);
+          toast("success", pdfs.length === 1 ? "PDF aggiunto" : `${pdfs.length} PDF aggiunti`);
+        }
+      } catch (e) {
+        toast("error", asHubError(e).message);
+      } finally {
+        setBusy(false);
+      }
+    },
+    async move(id, dest) {
+      const patches = movePatches(id, dest, everything);
+      if (!patches.length) return toast("error", "Non si può spostare un elemento dentro sé stesso o in un PDF");
+      const cur = notes[id];
+      if (cur && (cur.parentId ?? "") === (dest.parentId ?? "") && (dest.parentId || (cur.projectId ?? "") === (dest.projectId ?? ""))) return;
+      for (const p of patches) await updateNote(p.id, p.patch);
+      const target = dest.parentId ? notes[dest.parentId]?.title || "cartella" : dest.projectId ? (projects[dest.projectId]?.name ?? "progetto") : "Appunti";
+      toast("success", `Spostato in «${target}»`);
+    },
+    async remove(note) {
+      const sub = descendants(note.id, everything);
+      const what = isFolder(note) ? "la cartella" : isPdfNote(note) ? "il PDF" : "la pagina";
+      if (sub.length && !(await confirm({ title: `Eliminare ${what}?`, message: `Verranno spostati nel cestino anche ${sub.length} elementi contenuti.`, confirmLabel: "Elimina", danger: true }))) return;
+      for (const s of sub.reverse()) await removeItem("notes", s.id);
+      await removeItem("notes", note.id, isFolder(note) ? "Cartella" : isPdfNote(note) ? "PDF" : "Pagina");
+      onSelect(note.parentId ?? "");
+    },
   };
 
   const results = useMemo(() => {
     const terms = norm(q).split(/\s+/).filter(Boolean);
     if (!terms.length) return null;
-    return all.filter((n) => terms.every((t) => norm(`${n.title} ${n.body} ${n.tags.join(" ")}`).includes(t))).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return all.filter((n) => terms.every((t) => norm(`${n.title} ${n.body} ${n.tags.join(" ")} ${(n.annotations ?? []).map((a) => a.text ?? "").join(" ")}`).includes(t))).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }, [all, q]);
 
   const roots = (pid?: string) => all.filter((n) => (!n.parentId || !notes[n.parentId]) && (n.projectId ?? "") === (pid ?? "")).sort(sortPages);
@@ -413,92 +708,105 @@ export function NotesWorkspace({ projectId, selectedId, onSelect }: { projectId?
   const projectGroups = projectId
     ? []
     : list(projects)
-        .filter((p) => all.some((n) => n.projectId === p.id))
+        .filter((p) => p.status !== "archived" || all.some((n) => n.projectId === p.id))
         .sort((a, b) => a.name.localeCompare(b.name));
 
-  const renderRoots = (items: Note[]) => items.map((n) => <TreeNode key={n.id} note={n} all={all} depth={0} selected={selectedId} onSelect={onSelect} onCreate={(p) => create(p)} expanded={expanded} />);
+  const renderRoots = (items: Note[]) => items.map((n) => <TreeNode key={n.id} note={n} depth={0} selected={selectedId} expanded={expanded} />);
 
   return (
-    <div className="flex h-full min-h-0">
-      <div className="flex w-72 shrink-0 flex-col border-r border-line bg-panel">
-        <div className="flex gap-1.5 p-3">
-          <div className="relative flex-1">
-            <Search size={13} className="absolute left-2.5 top-2.5 text-faint" />
-            <Input placeholder="Cerca nelle pagine" value={q} onChange={(e) => setQ(e.target.value)} className="pl-7" />
+    <NotesCtx.Provider value={actions}>
+      <div className="flex h-full min-h-0">
+        <div className="flex w-72 shrink-0 flex-col border-r border-line bg-panel">
+          <div className="flex gap-1.5 p-3">
+            <div className="relative flex-1">
+              <Search size={13} className="absolute left-2.5 top-2.5 text-faint" />
+              <Input placeholder="Cerca negli appunti" value={q} onChange={(e) => setQ(e.target.value)} className="pl-7" />
+            </div>
+            <IconButton title="Nuova pagina" className="h-8 w-8 border border-line" onClick={() => actions.create()}>
+              <Plus size={15} />
+            </IconButton>
+            <IconButton title="Nuova cartella" className="h-8 w-8 border border-line" onClick={() => actions.create(undefined, undefined, "folder")}>
+              <FolderPlus size={15} />
+            </IconButton>
           </div>
-          <IconButton title="Nuova pagina" className="h-8 w-8 border border-line" onClick={() => create()}>
-            <Plus size={15} />
-          </IconButton>
-        </div>
-        <div className="flex-1 overflow-y-auto px-2 pb-3">
-          {results ? (
-            results.length === 0 ? (
-              <div className="px-3 py-6 text-center text-[12.5px] text-faint">Nessuna pagina trovata.</div>
+          <div className="flex-1 overflow-y-auto px-2 pb-3" role="tree" aria-label="Appunti">
+            {results ? (
+              results.length === 0 ? (
+                <div className="px-3 py-6 text-center text-[12.5px] text-faint">Nessun appunto trovato.</div>
+              ) : (
+                results.map((n) => (
+                  <button key={n.id} type="button" onClick={() => onSelect(n.id)} className={clsx("mb-0.5 flex w-full flex-col rounded-md px-2.5 py-1.5 text-left", selectedId === n.id ? "bg-accent-soft" : "hover:bg-hover")}>
+                    <span className="flex items-center gap-1.5 truncate text-[13px] font-medium">
+                      <NoteIcon note={n} /> {n.title || "Senza titolo"}
+                    </span>
+                    <span className="line-clamp-2 text-[11.5px] text-muted">{n.body || "—"}</span>
+                  </button>
+                ))
+              )
             ) : (
-              results.map((n) => (
-                <button key={n.id} type="button" onClick={() => onSelect(n.id)} className={clsx("mb-0.5 flex w-full flex-col rounded-md px-2.5 py-1.5 text-left", selectedId === n.id ? "bg-accent-soft" : "hover:bg-hover")}>
-                  <span className="truncate text-[13px] font-medium">
-                    {n.icon ?? "📄"} {n.title || "Senza titolo"}
-                  </span>
-                  <span className="line-clamp-2 text-[11.5px] text-muted">{n.body || "—"}</span>
-                </button>
-              ))
+              <>
+                {!projectId && pinned.length > 0 && (
+                  <>
+                    <div className="px-2 pb-1 pt-2 text-[10.5px] font-semibold uppercase tracking-wide text-faint">In evidenza</div>
+                    {pinned.sort(sortPages).map((n) => (
+                      <div key={"pin" + n.id} role="button" tabIndex={0} onClick={() => onSelect(n.id)} className={clsx("flex h-7 items-center gap-1.5 rounded-md px-2 text-[13px]", selectedId === n.id ? "bg-accent-soft text-accent" : "hover:bg-hover")}>
+                        <span className="w-5 text-center">
+                          <NoteIcon note={n} />
+                        </span>
+                        <span className="truncate">{n.title || "Senza titolo"}</span>
+                      </div>
+                    ))}
+                  </>
+                )}
+                <SectionHeader label={projectId ? "Appunti del progetto" : "Appunti"} projectId={projectId} />
+                {renderRoots(roots(projectId))}
+                {roots(projectId).length === 0 && (
+                  <button type="button" onClick={() => actions.create()} className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-[12.5px] text-muted hover:bg-hover">
+                    <Plus size={13} /> Nuova pagina
+                  </button>
+                )}
+                {projectGroups.map((p) => (
+                  <div key={p.id}>
+                    <SectionHeader label={p.name} projectId={p.id} color={p.color} />
+                    {renderRoots(roots(p.id))}
+                    {roots(p.id).length === 0 && <div className="px-3 pb-1 text-[11.5px] text-faint">Vuoto · trascina qui</div>}
+                  </div>
+                ))}
+              </>
+            )}
+          </div>
+          {busy && (
+            <div className="flex items-center gap-2 border-t border-line px-3 py-2 text-[12px] text-muted">
+              <Loader2 size={13} className="animate-spin" /> Salvataggio dei PDF…
+            </div>
+          )}
+        </div>
+        <div className="min-w-0 flex-1 bg-panel">
+          {current ? (
+            isFolder(current) ? (
+              <FolderView key={current.id} note={current} />
+            ) : isPdfNote(current) ? (
+              <Suspense fallback={<div className="flex h-full items-center justify-center text-muted"><Loader2 className="animate-spin" /></div>}>
+                <PdfView key={current.id} note={current} header={(extra) => <NoteHeader note={current} extraMenu={extra} />} />
+              </Suspense>
+            ) : (
+              <PageView key={current.id} note={current} />
             )
           ) : (
-            <>
-              {!projectId && pinned.length > 0 && (
-                <>
-                  <div className="px-2 pb-1 pt-2 text-[10.5px] font-semibold uppercase tracking-wide text-faint">In evidenza</div>
-                  {pinned.sort(sortPages).map((n) => (
-                    <div key={"pin" + n.id} role="button" tabIndex={0} onClick={() => onSelect(n.id)} className={clsx("flex h-7 items-center gap-1.5 rounded-md px-2 text-[13px]", selectedId === n.id ? "bg-accent-soft text-accent" : "hover:bg-hover")}>
-                      <span className="w-5 text-center">{n.icon ?? "📄"}</span>
-                      <span className="truncate">{n.title || "Senza titolo"}</span>
-                    </div>
-                  ))}
-                </>
-              )}
-              <div className="flex items-center px-2 pb-1 pt-3 text-[10.5px] font-semibold uppercase tracking-wide text-faint">
-                <span className="flex-1">{projectId ? "Pagine del progetto" : "Pagine"}</span>
-              </div>
-              {renderRoots(roots(projectId))}
-              {roots(projectId).length === 0 && (
-                <button type="button" onClick={() => create()} className="flex h-7 w-full items-center gap-2 rounded-md px-2 text-[12.5px] text-muted hover:bg-hover">
-                  <Plus size={13} /> Nuova pagina
-                </button>
-              )}
-              {projectGroups.map((p) => (
-                <div key={p.id}>
-                  <div className="group flex items-center gap-1.5 px-2 pb-1 pt-3 text-[10.5px] font-semibold uppercase tracking-wide text-faint">
-                    <span className="h-2 w-2 rounded-full" style={{ background: p.color }} />
-                    <span className="flex-1 truncate">{p.name}</span>
-                    <button type="button" title={`Nuova pagina in ${p.name}`} onClick={() => create(undefined, p.id)} className="opacity-0 group-hover:opacity-100">
-                      <Plus size={12} />
-                    </button>
-                  </div>
-                  {renderRoots(roots(p.id))}
-                </div>
-              ))}
-            </>
+            <EmptyState
+              icon={<NotebookPen size={30} />}
+              title="Seleziona un appunto o creane uno nuovo"
+              text="Pagine, cartelle e PDF annotabili. Trascina gli elementi nell'albero per spostarli tra cartelle e progetti; premi «/» nell'editor per titoli, checklist, tabelle e immagini."
+              action={
+                <Button variant="primary" onClick={() => actions.create()}>
+                  <Plus size={14} /> Nuova pagina
+                </Button>
+              }
+            />
           )}
         </div>
       </div>
-      <div className="min-w-0 flex-1 bg-panel">
-        {current ? (
-          <PageView key={current.id} note={current} onNavigate={(id) => onSelect(id)} onCreateChild={(p) => create(p)} />
-        ) : (
-          <EmptyState
-            icon={<NotebookPen size={30} />}
-            title="Seleziona una pagina o creane una nuova"
-            text="Appunti di progetto, verbali di riunione, documentazione, immagini e screenshot. Premi «/» nell'editor per titoli, checklist, tabelle, toggle e immagini."
-            action={
-              <Button variant="primary" onClick={() => create()}>
-                <Plus size={14} /> Nuova pagina
-              </Button>
-            }
-          />
-        )}
-      </div>
-    </div>
+    </NotesCtx.Provider>
   );
 }
 
@@ -508,9 +816,11 @@ export function NotesPage() {
   const notes = useHub((s) => s.notes);
   const notepadId = useHub((s) => s.settings.notepadNoteId);
   const addNote = useHub((s) => s.addNote);
-  // senza una pagina scelta si apre l'ultima modificata: gli appunti sono subito lì
+  // senza un elemento scelto si apre l'ultima pagina modificata: gli appunti sono subito lì
   const fallback = useMemo(() => {
-    const all = list(notes).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    const all = list(notes)
+      .filter((n) => n.kind !== "folder")
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
     return all[0]?.id ?? (notepadId && notes[notepadId] ? notepadId : undefined);
   }, [notes, notepadId]);
   const selected = routeId ?? fallback;
@@ -519,7 +829,7 @@ export function NotesPage() {
       <div className="flex items-center gap-3 px-10 pb-4 pt-8">
         <div className="min-w-0 flex-1">
           <h1 className="text-[28px] font-bold tracking-tight">Appunti</h1>
-          <div className="mt-0.5 text-[13.5px] text-muted">Tutti i tuoi appunti in un posto: pagine con titoli, checklist, tabelle e immagini incollate.</div>
+          <div className="mt-0.5 text-[13.5px] text-muted">Pagine, cartelle e PDF da annotare. Trascina per riordinare tra cartelle e progetti.</div>
         </div>
         <Button
           variant="primary"

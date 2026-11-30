@@ -97,7 +97,7 @@ export function WidgetApp() {
       ) : (
         <>
           <div className="px-2.5 pb-2">
-            <QuickAdd placeholder="Aggiungi… (es. «chiamare Marco domani alle 10»)" />
+            <QuickAdd compact placeholder="Aggiungi… (# progetto, ! quando)" />
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto px-2.5 pb-3">
             {groups.map((g) => (

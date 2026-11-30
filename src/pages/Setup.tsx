@@ -2,6 +2,7 @@ import { AlertTriangle, CheckCircle2, Cloud, FolderOpen, Lock } from "lucide-rea
 import { useState } from "react";
 import { Button, Card, Input } from "../components/ui";
 import { backend } from "../lib/backend";
+import { loadDemoData } from "../lib/demo";
 import { useHub } from "../store/hub";
 
 export function SetupScreen() {
@@ -51,6 +52,17 @@ export function SetupScreen() {
           Usa questa cartella
         </Button>
         <p className="mt-3 text-[11.5px] text-faint">Se la cartella contiene già dati di Personal Hub (ad esempio da un altro PC tramite OneDrive), verranno caricati.</p>
+        {!backend().isDesktop && (
+          <Button
+            className="mt-3 w-full"
+            onClick={async () => {
+              loadDemoData();
+              await openDir("C:\\Users\\Nicola\\OneDrive\\PersonalHub");
+            }}
+          >
+            Anteprima: parti con dati di esempio
+          </Button>
+        )}
       </Card>
     </div>
   );

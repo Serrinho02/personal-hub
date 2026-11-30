@@ -95,6 +95,8 @@ export interface Backend {
   removeAttachment(path: string): Promise<void>;
   /** Salva un'immagine e restituisce il riferimento da memorizzare nella nota. */
   saveImage(ownerId: string, fileName: string, dataBase64: string, mime: string): Promise<string>;
+  /** Salva un file qualsiasi tra gli allegati (cifrato se la cartella è protetta). Restituisce il riferimento. */
+  saveFile(ownerId: string, fileName: string, dataBase64: string, mime: string): Promise<string>;
   /** URL visualizzabile per un riferimento salvato con saveImage. */
   assetUrl(ref: string): string;
   exportText(fileName: string, content: string): Promise<boolean>;
@@ -173,6 +175,7 @@ async function createTauriBackend(): Promise<Backend> {
     openAttachment: (path) => call("open_attachment", { path }),
     removeAttachment: (path) => call("remove_attachment", { path }),
     saveImage: (ownerId, fileName, dataBase64) => call("save_image", { ownerId, fileName, dataBase64 }),
+    saveFile: (ownerId, fileName, dataBase64) => call("save_file", { ownerId, fileName, dataBase64 }),
     // le immagini passano dal core (protocollo hubfile), che le decifra se la cartella è protetta
     assetUrl: (ref) => (ref.startsWith("attachments/") ? convertFileSrc(ref, "hubfile") : ref),
     exportText: (fileName, content) => call("export_text", { fileName, content }),
@@ -209,7 +212,13 @@ function createMemoryBackend(): Backend {
   const load = (): Db => {
     try {
       const raw = localStorage.getItem(KEY);
-      if (raw) return JSON.parse(raw);
+      if (raw) {
+        const d = JSON.parse(raw) as Db;
+        d.data ??= {};
+        for (const c of ["tasks", "projects", "events", "notes", "inbox", "diagrams"]) d.data[c] ??= {};
+        d.trash ??= [];
+        return d;
+      }
     } catch {
       /* archivio di anteprima illeggibile: si riparte vuoti */
     }
@@ -241,6 +250,7 @@ function createMemoryBackend(): Backend {
     label,
     getAppInfo: async () => ({ dataDir: db.dataDir, suggestedDir: "C:\\Users\\Nicola\\OneDrive\\PersonalHub", oneDriveDetected: true, host: "ANTEPRIMA", version: "1.0.0" }),
     openDataDir: async (path) => {
+      db = load();
       db.dataDir = path;
       save();
       return { opened: true, lockedBy: null, sealed: isSealed() };
@@ -340,6 +350,7 @@ function createMemoryBackend(): Backend {
     openAttachment: unsupported,
     removeAttachment: async () => {},
     saveImage: async (_o, _f, data, mime) => `data:${mime};base64,${data}`,
+    saveFile: async (_o, _f, data, mime) => `data:${mime || "application/octet-stream"};base64,${data}`,
     assetUrl: (ref) => (ref.startsWith("attachments/") ? (JSON.parse(localStorage.getItem(KEY + "-files") ?? "{}")[ref] ?? "") : ref),
     writePreview: async (ownerId, data) => {
       const files = JSON.parse(localStorage.getItem(KEY + "-files") ?? "{}");

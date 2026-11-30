@@ -7,6 +7,8 @@ export default defineConfig({
   clearScreen: false,
   server: { port: 1420, strictPort: true },
   envPrefix: ["VITE_", "TAURI_ENV_"],
+  // percorsi relativi: la stessa build funziona nell'app e in una pagina di anteprima ospitata
+  base: "./",
   build: {
     target: "es2022",
     sourcemap: false,
