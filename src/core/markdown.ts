@@ -71,6 +71,9 @@ function inline(nodes: PMNode[] = []): string {
         else if (m.type === "strike") t = `~~${t}~~`;
         else if (m.type === "code") t = `\`${t}\``;
         else if (m.type === "highlight") t = `==${t}==`;
+        else if (m.type === "underline") t = `<u>${t}</u>`;
+        else if (m.type === "superscript") t = `<sup>${t}</sup>`;
+        else if (m.type === "subscript") t = `<sub>${t}</sub>`;
         else if (m.type === "link") t = `[${t}](${String(m.attrs?.href ?? "")})`;
       }
       return t;

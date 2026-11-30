@@ -547,6 +547,7 @@ function PageView({ note }: { note: Note }) {
           key={note.id}
           ownerId={note.id}
           doc={doc}
+          toolbar
           onReady={setEditor}
           onChange={(json, text) => {
             update(note.id, { doc: json, body: text.trim() });

@@ -580,3 +580,5 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
 .pdf-text ::selection { background: rgb(37 99 235 / 0.28); }
 .pdf-text .endOfContent { display: block; position: absolute; inset: 100% 0 0; z-index: 0; cursor: default; user-select: none; }
 .pdf-off .pdf-text { pointer-events: none; user-select: none; }
+.hub-editor mark[data-color] { color: #111; }
+.hub-editor sup, .hub-editor sub { font-size: 0.72em; }

@@ -1,15 +1,26 @@
 import clsx from "clsx";
-import { CheckCircle2, ChevronDown, ChevronRight, ListChecks, PartyPopper } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronRight, Flag, FolderX, ListChecks, PartyPopper, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useNow } from "../components/hooks";
 import { QuickAdd } from "../components/QuickAdd";
 import { TaskRow } from "../components/TaskRow";
 import { addDaysISO, datePart, diffDays, formatDayHeader, formatLong, todayISO } from "../core/dates";
-import { isOpen, isOverdue } from "../core/selectors";
-import type { Task } from "../core/types";
+import { isOpen, isOverdue, PRIORITY_LABEL } from "../core/selectors";
+import { applyFilter, EMPTY_FILTER, isFiltered, matchPriorities, matchProjects, matchWhen, toggle, type TaskFilter, type When } from "../core/taskFilter";
+import { PRIORITY_COLORS } from "../components/ui";
+import type { Priority, Task } from "../core/types";
 import { list, useHub, useTasks } from "../store/hub";
 
-type Filter = "all" | "today" | "nodate" | `p:${string}`;
+const FILTER_KEY = "ph-task-filter";
+function loadFilter(): TaskFilter {
+  try {
+    const f = JSON.parse(localStorage.getItem(FILTER_KEY) ?? "null");
+    if (f && typeof f === "object") return { when: ["all", "today", "nodate"].includes(f.when) ? f.when : "all", projects: Array.isArray(f.projects) ? f.projects.map(String) : [], priorities: Array.isArray(f.priorities) ? f.priorities.filter((n: unknown) => typeof n === "number" && n >= 0 && n <= 4) : [] };
+  } catch {
+    /* preferenza solo locale */
+  }
+  return EMPTY_FILTER;
+}
 
 /** Ordine dentro un gruppo: orario, poi priorità, poi ordine di inserimento. */
 const byDue = (a: Task, b: Task) => (a.due ?? "9").localeCompare(b.due ?? "9") || b.priority - a.priority || a.createdAt.localeCompare(b.createdAt);
@@ -71,10 +82,12 @@ function Section({ group, now, showProject }: { group: Group; now: Date; showPro
   );
 }
 
-function Pill({ active, onClick, children, color }: { active: boolean; onClick: () => void; children: ReactNode; color?: string }) {
+function Pill({ active, onClick, children, color, title }: { active: boolean; onClick: () => void; children: ReactNode; color?: string; title?: string }) {
   return (
     <button
       type="button"
+      title={title}
+      aria-pressed={active}
       onClick={onClick}
       className={clsx("flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-[12.5px] font-medium transition-all", active ? "border-transparent bg-text text-bg shadow-sm" : "border-line bg-panel/70 text-muted hover:text-text")}
     >
@@ -116,7 +129,16 @@ export function TasksPage() {
   const projects = useHub((s) => s.projects);
   const userName = useHub((s) => s.settings.userName);
   const now = useNow(30_000);
-  const [filter, setFilter] = useState<Filter>("all");
+  const [filter, setFilterState] = useState<TaskFilter>(loadFilter);
+  const setFilter = (f: TaskFilter) => {
+    setFilterState(f);
+    try {
+      localStorage.setItem(FILTER_KEY, JSON.stringify(f));
+    } catch {
+      /* preferenza solo locale */
+    }
+  };
+  const setWhen = (when: When) => setFilter({ ...filter, when });
   const [showDone, setShowDone] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const today = todayISO(now);
@@ -145,12 +167,11 @@ export function TasksPage() {
     }),
     [open, today],
   );
-  const filtered = useMemo(() => {
-    if (filter === "today") return open.filter((t) => t.due && datePart(t.due) <= today);
-    if (filter === "nodate") return open.filter((t) => !t.due);
-    if (filter.startsWith("p:")) return open.filter((t) => t.projectId === filter.slice(2));
-    return open;
-  }, [open, filter, today]);
+  const filtered = useMemo(() => applyFilter(open, filter, today), [open, filter, today]);
+  // i numeri di ogni pulsante tengono conto degli altri filtri attivi
+  const countFor = (f: Partial<TaskFilter>) => applyFilter(open, { ...filter, ...f }, today).length;
+  const priorityCount = (p: Priority) => open.filter((t) => t.priority === p && matchWhen(t, filter.when, today) && matchProjects(t, filter.projects)).length;
+  const projectCount = (id: string) => open.filter((t) => (t.projectId ?? "") === id && matchWhen(t, filter.when, today) && matchPriorities(t, filter.priorities)).length;
   const groups = useMemo(() => groupTasks(filtered, now), [filtered, now]);
   const doneToday = top.filter((t) => t.status === "done" && t.completedAt && datePart(t.completedAt) === today);
   const dueToday = open.filter((t) => t.due && datePart(t.due) <= today).length + doneToday.length;
@@ -158,14 +179,17 @@ export function TasksPage() {
     () =>
       top
         .filter((t) => (t.status === "done" || t.status === "cancelled") && t.completedAt && datePart(t.completedAt) >= addDaysISO(today, -7))
-        .filter((t) => !filter.startsWith("p:") || t.projectId === filter.slice(2))
+        .filter((t) => matchProjects(t, filter.projects) && matchPriorities(t, filter.priorities))
         .sort((a, b) => (b.completedAt ?? "").localeCompare(a.completedAt ?? "")),
     [top, today, filter],
   );
   const projectList = list(projects)
-    .filter((p) => p.status !== "archived" && p.status !== "done" && open.some((t) => t.projectId === p.id))
+    .filter((p) => (p.status !== "archived" && p.status !== "done" && open.some((t) => t.projectId === p.id)) || filter.projects.includes(p.id))
     .sort((a, b) => a.name.localeCompare(b.name));
-  const project = filter.startsWith("p:") ? projects[filter.slice(2)] : undefined;
+  const hasNoProject = open.some((t) => !t.projectId) || filter.projects.includes("");
+  // un solo progetto scelto: le nuove attività finiscono lì
+  const project = filter.projects.length === 1 && filter.projects[0] ? projects[filter.projects[0]] : undefined;
+  const filteredAny = isFiltered(filter);
   const hour = now.getHours();
   const greeting = hour < 5 ? "Buonanotte" : hour < 12 ? "Buongiorno" : hour < 18 ? "Buon pomeriggio" : "Buonasera";
 
@@ -196,22 +220,54 @@ export function TasksPage() {
           <span className="font-medium">#</span> progetto · <span className="font-medium">!</span> o <span className="font-medium">-</span> quando ricevere il promemoria (Tab per completare) · capisce anche «domani alle 15», «ogni lunedì» · incolla o trascina immagini e file · tasto <span className="font-medium">N</span> per tornare qui
         </p>
 
-        <div className="mt-6 flex items-center gap-2 overflow-x-auto pb-1">
-          <Pill active={filter === "all"} onClick={() => setFilter("all")}>
-            Tutte <span className="opacity-60 tabular">{counts.all}</span>
-          </Pill>
-          <Pill active={filter === "today"} onClick={() => setFilter("today")}>
-            Oggi <span className="opacity-60 tabular">{counts.today}</span>
-          </Pill>
-          <Pill active={filter === "nodate"} onClick={() => setFilter("nodate")}>
-            Senza data <span className="opacity-60 tabular">{counts.nodate}</span>
-          </Pill>
-          {projectList.length > 0 && <span className="mx-1 h-5 w-px shrink-0 bg-line" />}
-          {projectList.map((p) => (
-            <Pill key={p.id} active={filter === `p:${p.id}`} color={p.color} onClick={() => setFilter(filter === `p:${p.id}` ? "all" : `p:${p.id}`)}>
-              {p.name}
+        <div className="mt-6 flex flex-col gap-2" role="group" aria-label="Filtri">
+          <div className="flex flex-wrap items-center gap-2">
+            <Pill active={filter.when === "all"} onClick={() => setWhen("all")}>
+              Tutte <span className="opacity-60 tabular">{countFor({ when: "all" })}</span>
             </Pill>
-          ))}
+            <Pill active={filter.when === "today"} onClick={() => setWhen(filter.when === "today" ? "all" : "today")}>
+              Oggi <span className="opacity-60 tabular">{countFor({ when: "today" })}</span>
+            </Pill>
+            <Pill active={filter.when === "nodate"} onClick={() => setWhen(filter.when === "nodate" ? "all" : "nodate")}>
+              Senza data <span className="opacity-60 tabular">{countFor({ when: "nodate" })}</span>
+            </Pill>
+            <span className="mx-1 h-5 w-px shrink-0 bg-line" />
+            {[4, 3, 2, 1, 0].map((p) => {
+              const pr = p as Priority;
+              const n = priorityCount(pr);
+              if (!n && !filter.priorities.includes(pr)) return null;
+              return (
+                <Pill key={p} active={filter.priorities.includes(pr)} title={`Priorità ${PRIORITY_LABEL[p].toLowerCase()} (puoi sceglierne più di una)`} onClick={() => setFilter({ ...filter, priorities: toggle(filter.priorities, pr) })}>
+                  <Flag size={12} style={{ color: PRIORITY_COLORS[p] }} fill={p ? PRIORITY_COLORS[p] : "none"} />
+                  {p ? PRIORITY_LABEL[p] : "Nessuna priorità"} <span className="opacity-60 tabular">{n}</span>
+                </Pill>
+              );
+            })}
+          </div>
+          {(projectList.length > 0 || hasNoProject) && (
+            <div className="flex flex-wrap items-center gap-2">
+              {projectList.map((p) => (
+                <Pill key={p.id} active={filter.projects.includes(p.id)} color={p.color} title="Puoi scegliere più progetti insieme" onClick={() => setFilter({ ...filter, projects: toggle(filter.projects, p.id) })}>
+                  {p.name} <span className="opacity-60 tabular">{projectCount(p.id)}</span>
+                </Pill>
+              ))}
+              {hasNoProject && projectList.length > 0 && (
+                <Pill active={filter.projects.includes("")} onClick={() => setFilter({ ...filter, projects: toggle(filter.projects, "") })}>
+                  <FolderX size={12} /> Senza progetto <span className="opacity-60 tabular">{projectCount("")}</span>
+                </Pill>
+              )}
+            </div>
+          )}
+          {filteredAny && (
+            <div className="flex items-center gap-2 px-1 text-[12px] text-muted">
+              <span>
+                {filtered.length} di {counts.all} attività
+              </span>
+              <button type="button" onClick={() => setFilter(EMPTY_FILTER)} className="flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium text-accent hover:bg-hover">
+                <X size={12} /> Azzera filtri
+              </button>
+            </div>
+          )}
         </div>
 
         <div className="mt-6 flex flex-col gap-6">
@@ -221,8 +277,8 @@ export function TasksPage() {
           {groups.length === 0 && (
             <div className="card flex flex-col items-center gap-2 px-6 py-14 text-center">
               <div className="grad flex h-12 w-12 items-center justify-center rounded-2xl text-white">{counts.all === 0 && tasks.length > 0 ? <PartyPopper size={22} /> : <ListChecks size={22} />}</div>
-              <div className="mt-1 text-[15px] font-semibold">{counts.all === 0 && tasks.length > 0 ? "Tutto fatto!" : filter === "all" ? "Nessuna attività" : "Niente qui"}</div>
-              <div className="max-w-sm text-[13px] text-muted">{filter === "all" ? "Scrivi nel campo qui sopra cosa devi fare e premi Invio." : "Nessuna attività aperta con questo filtro."}</div>
+              <div className="mt-1 text-[15px] font-semibold">{counts.all === 0 && tasks.length > 0 ? "Tutto fatto!" : !filteredAny ? "Nessuna attività" : "Niente qui"}</div>
+              <div className="max-w-sm text-[13px] text-muted">{!filteredAny ? "Scrivi nel campo qui sopra cosa devi fare e premi Invio." : "Nessuna attività aperta con questo filtro."}</div>
             </div>
           )}
           {recentDone.length > 0 && (

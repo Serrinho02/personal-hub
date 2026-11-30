@@ -1,6 +1,10 @@
 import { Extension, type Editor, type Range } from "@tiptap/core";
 import { Details, DetailsContent, DetailsSummary } from "@tiptap/extension-details";
 import Highlight from "@tiptap/extension-highlight";
+import Subscript from "@tiptap/extension-subscript";
+import Superscript from "@tiptap/extension-superscript";
+import TextAlign from "@tiptap/extension-text-align";
+import { Color, FontFamily, FontSize, TextStyle } from "@tiptap/extension-text-style";
 import Image from "@tiptap/extension-image";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
 import { TableKit } from "@tiptap/extension-table";
@@ -160,7 +164,14 @@ export function baseExtensions(placeholder: string, getItems: () => SlashItem[])
     TaskList,
     HubTaskItem,
     TableKit.configure({ table: { resizable: true } }),
-    Highlight,
+    Highlight.configure({ multicolor: true }),
+    TextStyle,
+    Color,
+    FontSize,
+    FontFamily,
+    TextAlign.configure({ types: ["heading", "paragraph"], alignments: ["left", "center", "right", "justify"] }),
+    Superscript,
+    Subscript,
     Details.configure({ persist: true, HTMLAttributes: { class: "hub-details" } }),
     DetailsSummary,
     DetailsContent,

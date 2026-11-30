@@ -2,11 +2,12 @@ import clsx from "clsx";
 import type { Editor } from "@tiptap/core";
 import { EditorContent, useEditor } from "@tiptap/react";
 import { BubbleMenu } from "@tiptap/react/menus";
-import { Bold, Code, Columns2, Heading1, Heading2, Highlighter, Italic, Link2, Rows2, Strikethrough, Trash2 } from "lucide-react";
+import { AlignCenter, AlignJustify, AlignLeft, Bold, Code, Columns2, Heading1, Heading2, Italic, Link2, Rows2, Strikethrough, Trash2, Underline } from "lucide-react";
 import { useEffect, useRef, type ReactNode } from "react";
 import { asHubError, backend } from "../../lib/backend";
 import { toast } from "../../store/ui";
 import { baseExtensions, slashItems } from "./extensions";
+import { ColorMenu, FormatToolbar, setLink } from "./Toolbar";
 
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/svg+xml"];
 
@@ -57,10 +58,12 @@ export interface RichEditorProps {
   placeholder?: string;
   className?: string;
   onReady?: (editor: Editor) => void;
+  /** barra di formattazione completa in alto (stile Word) */
+  toolbar?: boolean;
 }
 
 /** Editor a blocchi in stile Notion: «/» per i blocchi, immagini incollate o trascinate, tabelle, checklist, toggle. */
-export function RichEditor({ ownerId, doc, onChange, placeholder = "Scrivi, oppure premi «/» per inserire un blocco…", className, onReady }: RichEditorProps) {
+export function RichEditor({ ownerId, doc, onChange, placeholder = "Scrivi, oppure premi «/» per inserire un blocco…", className, onReady, toolbar }: RichEditorProps) {
   const fileRef = useRef<HTMLInputElement>(null);
   const changeRef = useRef(onChange);
   changeRef.current = onChange;
@@ -140,7 +143,7 @@ export function RichEditor({ ownerId, doc, onChange, placeholder = "Scrivi, oppu
   if (!editor) return null;
   return (
     <div className={clsx("relative", className)}>
-      <BubbleMenu editor={editor} pluginKey="format" shouldShow={({ editor, state }) => !state.selection.empty && !editor.isActive("image") && !editor.isActive("codeBlock")}>
+      <BubbleMenu editor={editor} pluginKey="format" className="z-30" shouldShow={({ editor, state }) => !state.selection.empty && !editor.isActive("image") && !editor.isActive("codeBlock")}>
         <div className="flex items-center gap-0.5 rounded-lg border border-line bg-panel p-1 shadow-xl">
           <Btn title="Grassetto (Ctrl+B)" active={editor.isActive("bold")} onClick={() => editor.chain().focus().toggleBold().run()}>
             <Bold size={14} />
@@ -148,15 +151,17 @@ export function RichEditor({ ownerId, doc, onChange, placeholder = "Scrivi, oppu
           <Btn title="Corsivo (Ctrl+I)" active={editor.isActive("italic")} onClick={() => editor.chain().focus().toggleItalic().run()}>
             <Italic size={14} />
           </Btn>
+          <Btn title="Sottolineato (Ctrl+U)" active={editor.isActive("underline")} onClick={() => editor.chain().focus().toggleUnderline().run()}>
+            <Underline size={14} />
+          </Btn>
           <Btn title="Barrato" active={editor.isActive("strike")} onClick={() => editor.chain().focus().toggleStrike().run()}>
             <Strikethrough size={14} />
           </Btn>
           <Btn title="Codice" active={editor.isActive("code")} onClick={() => editor.chain().focus().toggleCode().run()}>
             <Code size={14} />
           </Btn>
-          <Btn title="Evidenzia" active={editor.isActive("highlight")} onClick={() => editor.chain().focus().toggleHighlight().run()}>
-            <Highlighter size={14} />
-          </Btn>
+          <ColorMenu editor={editor} kind="text" current={editor.getAttributes("textStyle").color} />
+          <ColorMenu editor={editor} kind="highlight" current={editor.getAttributes("highlight").color} />
           <span className="mx-0.5 h-5 w-px bg-line" />
           <Btn title="Titolo 1" active={editor.isActive("heading", { level: 1 })} onClick={() => editor.chain().focus().toggleHeading({ level: 1 }).run()}>
             <Heading1 size={15} />
@@ -164,15 +169,17 @@ export function RichEditor({ ownerId, doc, onChange, placeholder = "Scrivi, oppu
           <Btn title="Titolo 2" active={editor.isActive("heading", { level: 2 })} onClick={() => editor.chain().focus().toggleHeading({ level: 2 }).run()}>
             <Heading2 size={15} />
           </Btn>
-          <Btn
-            title="Link"
-            active={editor.isActive("link")}
-            onClick={() => {
-              if (editor.isActive("link")) return editor.chain().focus().unsetLink().run();
-              const url = window.prompt("Indirizzo del link", "https://");
-              if (url && url !== "https://") editor.chain().focus().extendMarkRange("link").setLink({ href: url }).run();
-            }}
-          >
+          <span className="mx-0.5 h-5 w-px bg-line" />
+          <Btn title="Allinea a sinistra" active={!editor.isActive({ textAlign: "center" }) && !editor.isActive({ textAlign: "justify" }) && !editor.isActive({ textAlign: "right" })} onClick={() => editor.chain().focus().setTextAlign("left").run()}>
+            <AlignLeft size={14} />
+          </Btn>
+          <Btn title="Centra" active={editor.isActive({ textAlign: "center" })} onClick={() => editor.chain().focus().setTextAlign("center").run()}>
+            <AlignCenter size={14} />
+          </Btn>
+          <Btn title="Giustifica" active={editor.isActive({ textAlign: "justify" })} onClick={() => editor.chain().focus().setTextAlign("justify").run()}>
+            <AlignJustify size={14} />
+          </Btn>
+          <Btn title="Link" active={editor.isActive("link")} onClick={() => setLink(editor)}>
             <Link2 size={14} />
           </Btn>
         </div>
@@ -196,6 +203,7 @@ export function RichEditor({ ownerId, doc, onChange, placeholder = "Scrivi, oppu
           </Btn>
         </div>
       </BubbleMenu>
+      {toolbar && <FormatToolbar editor={editor} />}
       <EditorContent editor={editor} />
       <input
         ref={fileRef}
