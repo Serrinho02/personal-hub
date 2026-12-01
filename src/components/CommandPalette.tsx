@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { Archive, CalendarDays, CheckSquare, FileText, FolderKanban, FolderPlus, Inbox, ListChecks, Lock, Network, NotebookPen, PanelRightOpen, Search, Settings, Shapes, SquarePlus, StickyNote, Trash2 } from "lucide-react";
+import { Archive, CalendarDays, CheckSquare, FileText, FolderKanban, FolderPlus, Inbox, ListChecks, Lock, Network, NotebookPen, PanelRightOpen, Router, Search, Settings, Shapes, SquarePlus, StickyNote, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { blankProject } from "../core/model";
@@ -95,6 +95,7 @@ export function CommandPalette() {
       go("tasks", "Attività", <ListChecks size={15} />),
       go("notes", "Appunti", <NotebookPen size={15} />),
       go("diagrams", "Diagrammi", <Network size={15} />),
+      go("network", "Rete: subnet calculator e subnetting", <Router size={15} />),
       go("projects", "Progetti", <FolderKanban size={15} />),
       go("trash", "Cestino", <Trash2 size={15} />),
       go("settings", "Impostazioni", <Settings size={15} />),

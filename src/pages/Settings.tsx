@@ -2,6 +2,7 @@ import clsx from "clsx";
 import { AlertTriangle, Archive, Bell, CheckCircle2, Cloud, Download, FolderOpen, HardDrive, Keyboard, Palette, RefreshCw, RotateCcw, Settings as SettingsIcon, ShieldCheck, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { PageHeader } from "../components/Shell";
+import { SequenceEditor } from "../components/KeySequence";
 import { Button, Card, Field, IconButton, Input, Select, Toggle } from "../components/ui";
 import type { Settings } from "../core/types";
 import { asHubError, backend, type BackupInfo, type StorageStatus } from "../lib/backend";
@@ -286,6 +287,9 @@ function SystemSection() {
               <Keyboard size={14} /> Applica
             </Button>
           </div>
+        </Field>
+        <Field label="Sequenza di tasti" hint="Salvata solo su questo PC.">
+          <SequenceEditor />
         </Field>
         <div className="text-[12px] text-faint">
           Personal Hub {info?.version} · PC {info?.host}

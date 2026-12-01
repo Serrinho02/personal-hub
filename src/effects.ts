@@ -111,7 +111,7 @@ export function useMainEffects() {
     const nav = backend().on<string>("hub://navigate", (route) => {
       const [page, id] = route.split(":");
       if (page === "task") useUi.getState().openEditor({ collection: "tasks", id });
-      else if (["tasks", "notes", "diagrams", "diagram", "projects", "project", "trash", "settings"].includes(page)) useUi.getState().navigate({ page: page as never, id: id || undefined });
+      else if (["tasks", "notes", "diagrams", "diagram", "network", "projects", "project", "trash", "settings"].includes(page)) useUi.getState().navigate({ page: page as never, id: id || undefined });
       else useUi.getState().navigate({ page: "tasks" });
     });
     return () => {

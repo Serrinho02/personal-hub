@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import type { Collection, Project } from "../core/types";
 
-export type Page = "tasks" | "notes" | "diagrams" | "diagram" | "projects" | "project" | "trash" | "settings";
+export type Page = "tasks" | "notes" | "diagrams" | "diagram" | "network" | "projects" | "project" | "trash" | "settings";
 
 export interface Route {
   page: Page;
@@ -30,6 +30,8 @@ export interface ConfirmRequest {
 
 interface UiState {
   route: Route;
+  sidebarCollapsed: boolean;
+  toggleSidebar(): void;
   editor: EditorTarget | null;
   paletteOpen: boolean;
   toasts: Toast[];
@@ -46,8 +48,26 @@ interface UiState {
 
 let toastSeq = 1;
 
+const readCollapsed = () => {
+  try {
+    return localStorage.getItem("ph-sidebar-collapsed") === "1";
+  } catch {
+    return false;
+  }
+};
+
 export const useUi = create<UiState>((set, get) => ({
   route: { page: "tasks" },
+  sidebarCollapsed: readCollapsed(),
+  toggleSidebar: () => {
+    const v = !get().sidebarCollapsed;
+    try {
+      localStorage.setItem("ph-sidebar-collapsed", v ? "1" : "0");
+    } catch {
+      /* solo interfaccia */
+    }
+    set({ sidebarCollapsed: v });
+  },
   editor: null,
   paletteOpen: false,
   toasts: [],

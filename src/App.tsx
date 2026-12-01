@@ -9,6 +9,7 @@ import { Button, Modal } from "./components/ui";
 import { useBackendEvents, useMainEffects, useTheme } from "./effects";
 import { backend } from "./lib/backend";
 import { DiagramEditorPage, DiagramsPage } from "./pages/Diagrams";
+import { NetworkPage } from "./pages/Network";
 import { NotesPage } from "./pages/Notes";
 import { ProjectPage, ProjectsPage } from "./pages/Projects";
 import { SettingsPage } from "./pages/Settings";
@@ -34,6 +35,8 @@ function Page() {
       return <DiagramsPage />;
     case "diagram":
       return <DiagramEditorPage key={route.id} id={route.id!} />;
+    case "network":
+      return <NetworkPage />;
     case "trash":
       return <TrashPage />;
     case "settings":
@@ -164,6 +167,9 @@ export function MainApp() {
       if (e.ctrlKey && e.key.toLowerCase() === "k") {
         e.preventDefault();
         useUi.getState().setPalette(!useUi.getState().paletteOpen);
+      } else if (e.ctrlKey && !e.altKey && (e.code === "Backslash" || e.key === "\\" || e.code === "IntlBackslash")) {
+        e.preventDefault();
+        useUi.getState().toggleSidebar();
       } else if (e.ctrlKey && e.key.toLowerCase() === "n") {
         e.preventDefault();
         setQuickOpen(true);

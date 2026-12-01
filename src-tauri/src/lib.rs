@@ -2,6 +2,7 @@
 //! finestre, tray, notifiche e scorciatoia globale.
 
 mod backup;
+mod keepawake;
 mod storage;
 mod vault;
 
@@ -91,6 +92,29 @@ struct AppInfo {
     one_drive_detected: bool,
     host: String,
     version: String,
+}
+
+// ------------------------------------------------------------------ keep awake (nascosto)
+
+#[tauri::command]
+fn keepawake_start(config: keepawake::Config) -> Result<keepawake::Status, String> {
+    keepawake::start(config)
+}
+#[tauri::command]
+fn keepawake_pause() -> keepawake::Status {
+    keepawake::pause()
+}
+#[tauri::command]
+fn keepawake_resume() -> keepawake::Status {
+    keepawake::resume()
+}
+#[tauri::command]
+fn keepawake_stop() -> keepawake::Status {
+    keepawake::stop()
+}
+#[tauri::command]
+fn keepawake_status() -> keepawake::Status {
+    keepawake::status()
 }
 
 #[tauri::command]
@@ -976,6 +1000,11 @@ pub fn run() {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
+            keepawake_start,
+            keepawake_pause,
+            keepawake_resume,
+            keepawake_stop,
+            keepawake_status,
             save_file,
             vault_status,
             vault_enable,

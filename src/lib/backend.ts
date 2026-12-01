@@ -63,8 +63,32 @@ export interface VaultStatus {
   rememberSupported: boolean;
 }
 
+export interface KeepAwakeConfig {
+  mode: "infinite" | "minutes" | "until" | "process";
+  minutes: number;
+  until: string;
+  process: string;
+  startAt?: string | null;
+  display: boolean;
+  presence: boolean;
+  mouse: boolean;
+  tick: number;
+}
+export interface KeepAwakeStatus {
+  state: "idle" | "waiting" | "running" | "paused";
+  mode: string;
+  process: string;
+  startsAt?: number | null;
+  endsAt?: number | null;
+  startedAt?: number | null;
+  remaining?: number | null;
+  log: string[];
+  platform: string;
+}
+
 export interface Backend {
   isDesktop: boolean;
+  keepAwake(action: "start" | "pause" | "resume" | "stop" | "status", config?: KeepAwakeConfig): Promise<KeepAwakeStatus>;
   label: string;
   getAppInfo(): Promise<AppInfo>;
   openDataDir(path: string, force: boolean): Promise<{ opened: boolean; lockedBy: LockInfo | null; sealed: boolean }>;
@@ -176,6 +200,7 @@ async function createTauriBackend(): Promise<Backend> {
     removeAttachment: (path) => call("remove_attachment", { path }),
     saveImage: (ownerId, fileName, dataBase64) => call("save_image", { ownerId, fileName, dataBase64 }),
     saveFile: (ownerId, fileName, dataBase64) => call("save_file", { ownerId, fileName, dataBase64 }),
+    keepAwake: (action, config) => call(`keepawake_${action}`, action === "start" ? { config } : {}),
     // le immagini passano dal core (protocollo hubfile), che le decifra se la cartella è protetta
     assetUrl: (ref) => (ref.startsWith("attachments/") ? convertFileSrc(ref, "hubfile") : ref),
     exportText: (fileName, content) => call("export_text", { fileName, content }),
@@ -350,6 +375,7 @@ function createMemoryBackend(): Backend {
     openAttachment: unsupported,
     removeAttachment: async () => {},
     saveImage: async (_o, _f, data, mime) => `data:${mime};base64,${data}`,
+    keepAwake: async (action, config) => previewKeepAwake(action, config),
     saveFile: async (_o, _f, data, mime) => `data:${mime || "application/octet-stream"};base64,${data}`,
     assetUrl: (ref) => (ref.startsWith("attachments/") ? (JSON.parse(localStorage.getItem(KEY + "-files") ?? "{}")[ref] ?? "") : ref),
     writePreview: async (ownerId, data) => {
@@ -425,4 +451,49 @@ export async function initBackend(): Promise<Backend> {
 export function backend(): Backend {
   if (!instance) throw new Error("Backend non inizializzato");
   return instance;
+}
+
+// ------------------------------------------------------------------ keep awake simulato (solo anteprima nel browser)
+
+const ka: KeepAwakeStatus & { cfg?: KeepAwakeConfig } = { state: "idle", mode: "", process: "", log: [], platform: "browser" };
+function kaLog(m: string) {
+  ka.log = [...ka.log, `[${new Date().toLocaleTimeString("it-IT")}] ${m}`].slice(-200);
+}
+function nextTime(hhmm: string): number {
+  const [h, m] = hhmm.split(":").map(Number);
+  const d = new Date();
+  d.setHours(h, m, 0, 0);
+  if (d.getTime() <= Date.now()) d.setDate(d.getDate() + 1);
+  return d.getTime();
+}
+function kaEnd(c: KeepAwakeConfig) {
+  if (c.mode === "minutes") return Date.now() + c.minutes * 60_000;
+  if (c.mode === "until") return nextTime(c.until);
+  return null;
+}
+function previewKeepAwake(action: string, config?: KeepAwakeConfig): KeepAwakeStatus {
+  const now = Date.now();
+  if (ka.state === "waiting" && ka.startsAt && now >= ka.startsAt && ka.cfg) Object.assign(ka, { state: "running", startsAt: null, endsAt: kaEnd(ka.cfg), startedAt: now });
+  if (ka.state === "running" && ka.endsAt && now >= ka.endsAt) (Object.assign(ka, { state: "idle", endsAt: null }), kaLog("Tempo scaduto"));
+  if (action === "start" && config) {
+    if (ka.state !== "idle") throw new Error("Già attivo: fermalo prima di riavviarlo");
+    if (config.mode === "minutes" && !(config.minutes > 0)) throw new Error("Indica una durata in minuti");
+    if (config.mode === "process" && !config.process.trim()) throw new Error("Indica il nome del processo (es. teams.exe)");
+    Object.assign(ka, { cfg: config, mode: config.mode, process: config.process, remaining: null });
+    if (config.startAt) Object.assign(ka, { state: "waiting", startsAt: nextTime(config.startAt), endsAt: null }), kaLog(`Avvio programmato alle ${config.startAt}`);
+    else Object.assign(ka, { state: "running", endsAt: kaEnd(config), startedAt: now }), kaLog("Attivo (simulazione: nel browser non ha effetto sul PC)");
+  } else if (action === "pause" && ka.state === "running") {
+    Object.assign(ka, { state: "paused", remaining: ka.mode === "minutes" && ka.endsAt ? Math.round((ka.endsAt - now) / 1000) : null });
+    kaLog("Sospeso");
+  } else if (action === "resume" && ka.state === "paused") {
+    if (ka.remaining != null) ka.endsAt = now + ka.remaining * 1000;
+    Object.assign(ka, { state: "running", remaining: null });
+    kaLog("Ripreso");
+  } else if (action === "stop" && ka.state !== "idle") {
+    kaLog(ka.state === "waiting" ? "Attesa annullata" : "Fermato");
+    Object.assign(ka, { state: "idle", startsAt: null, endsAt: null, startedAt: null, remaining: null });
+  }
+  const { cfg: _cfg, ...st } = ka;
+  void _cfg;
+  return { ...st, log: [...ka.log] };
 }
