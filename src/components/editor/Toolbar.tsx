@@ -133,6 +133,9 @@ export function setLink(editor: Editor) {
   if (url && url !== "https://") editor.chain().focus().extendMarkRange("link").setLink({ href: url }).run();
 }
 
+export const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
+export const nextZoom = (z: number, dir: 1 | -1) => (dir > 0 ? (ZOOM_STEPS.find((s) => s > z + 0.001) ?? 2) : ([...ZOOM_STEPS].reverse().find((s) => s < z - 0.001) ?? 0.5));
+
 export function FormatToolbar({ editor }: { editor: Editor }) {
   const st = useEditorState({
     editor,

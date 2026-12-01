@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { Archive, CheckCircle2, FolderKanban, ListChecks, MoreHorizontal, Network, NotebookPen, Pencil, Plus, Trash2 } from "lucide-react";
+import { Archive, CheckCircle2, ChevronRight, FolderKanban, FolderTree, ListChecks, MoreHorizontal, Network, NotebookPen, Pencil, Plus, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useNow } from "../components/hooks";
 import { QuickAdd } from "../components/QuickAdd";
@@ -8,6 +8,7 @@ import { TaskRow } from "../components/TaskRow";
 import { Button, EmptyState, IconButton, Menu, MenuItem } from "../components/ui";
 import { textToDoc } from "../core/markdown";
 import { blankProject } from "../core/model";
+import { ancestors, withDescendants } from "../core/projectTree";
 import { isOpen, isOverdue } from "../core/selectors";
 import { list, useHub, useTasks } from "../store/hub";
 import { useUi } from "../store/ui";
@@ -23,8 +24,9 @@ export function ProjectsPage() {
   const navigate = useUi((s) => s.navigate);
   const setProjectDraft = useUi((s) => s.setProjectDraft);
   const [showClosed, setShowClosed] = useState(false);
+  const visibleP = (p: { status: string }) => showClosed || (p.status !== "done" && p.status !== "archived");
   const items = list(projects)
-    .filter((p) => showClosed || (p.status !== "done" && p.status !== "archived"))
+    .filter((p) => visibleP(p) && !(p.parentId && projects[p.parentId]))
     .sort((a, b) => a.name.localeCompare(b.name));
   return (
     <div className="h-full overflow-y-auto">
@@ -49,11 +51,15 @@ export function ProjectsPage() {
           </div>
         )}
         {items.map((p) => {
-          const own = tasks.filter((t) => t.projectId === p.id && !t.parentId);
+          const ids = withDescendants(p.id, projects);
+          const subs = list(projects)
+            .filter((c) => c.parentId === p.id && visibleP(c))
+            .sort((a, b) => a.name.localeCompare(b.name));
+          const own = tasks.filter((t) => t.projectId && ids.includes(t.projectId) && !t.parentId);
           const open = own.filter(isOpen);
           const late = open.filter((t) => isOverdue(t)).length;
-          const n = Object.values(notes).filter((x) => x.projectId === p.id).length;
-          const d = Object.values(diagrams).filter((x) => x.projectId === p.id).length;
+          const n = Object.values(notes).filter((x) => x.projectId && ids.includes(x.projectId)).length;
+          const d = Object.values(diagrams).filter((x) => x.projectId && ids.includes(x.projectId)).length;
           return (
             <button key={p.id} type="button" onClick={() => navigate({ page: "project", id: p.id })} className="card group flex flex-col gap-4 p-5 text-left transition-transform hover:-translate-y-0.5">
               <div className="flex items-center gap-3">
@@ -66,6 +72,25 @@ export function ProjectsPage() {
                 </div>
                 {(p.status === "done" || p.status === "archived") && <span className="rounded-full bg-panel-2 px-2 py-0.5 text-[11px] text-muted">{p.status === "done" ? "Completato" : "Archiviato"}</span>}
               </div>
+              {subs.length > 0 && (
+                <div className="flex flex-wrap gap-1.5">
+                  {subs.map((c) => (
+                    <span
+                      key={c.id}
+                      role="link"
+                      tabIndex={0}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        navigate({ page: "project", id: c.id });
+                      }}
+                      className="flex items-center gap-1.5 rounded-full border border-line px-2 py-0.5 text-[12px] text-muted hover:bg-hover hover:text-text"
+                    >
+                      <span className="h-2 w-2 rounded-full" style={{ background: c.color }} />
+                      {c.name}
+                    </span>
+                  ))}
+                </div>
+              )}
               <div className="flex items-center gap-4 text-[12.5px] text-muted">
                 <span className="flex items-center gap-1.5">
                   <ListChecks size={14} /> {open.length} aperte
@@ -90,6 +115,8 @@ type Tab = "tasks" | "notes" | "diagrams";
 
 export function ProjectPage({ id }: { id: string }) {
   const project = useHub((s) => s.projects[id]);
+  const projects = useHub((s) => s.projects);
+  const [withSubs, setWithSubs] = useState(true);
   const allTasks = useTasks();
   const updateProject = useHub((s) => s.updateProject);
   const remove = useHub((s) => s.remove);
@@ -113,11 +140,17 @@ export function ProjectPage({ id }: { id: string }) {
       }
     })();
   }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
-  const tasks = useMemo(() => allTasks.filter((t) => t.projectId === id && !t.parentId), [allTasks, id]);
+  const subIds = useMemo(() => withDescendants(id, projects), [id, projects]);
+  const hasSubs = subIds.length > 1;
+  const tasks = useMemo(() => allTasks.filter((t) => t.projectId && (withSubs ? subIds.includes(t.projectId) : t.projectId === id) && !t.parentId), [allTasks, id, subIds, withSubs]);
   const open = tasks.filter(isOpen);
   const groups = useMemo(() => groupTasks(open, now), [open, now]);
   const done = tasks.filter((t) => !isOpen(t)).sort((a, b) => (b.completedAt ?? "").localeCompare(a.completedAt ?? ""));
   if (!project) return <EmptyState title="Progetto non trovato" action={<Button onClick={() => navigate({ page: "projects" })}>Torna ai progetti</Button>} />;
+  const children = list(projects)
+    .filter((c) => c.parentId === id && c.status !== "archived")
+    .sort((a, b) => a.name.localeCompare(b.name));
+  const crumbs = ancestors(project, projects);
   const pct = tasks.length ? Math.round((done.length / tasks.length) * 100) : 0;
 
   const TabBtn = ({ t, icon, label, count }: { t: Tab; icon: React.ReactNode; label: string; count?: number }) => (
@@ -131,6 +164,19 @@ export function ProjectPage({ id }: { id: string }) {
   return (
     <div className="flex h-full flex-col">
       <div className="shrink-0 px-10 pt-8">
+        {crumbs.length > 0 && (
+          <div className="mb-2 flex items-center gap-1 text-[12.5px] text-muted" aria-label="Percorso del progetto">
+            {crumbs.map((c) => (
+              <span key={c.id} className="flex items-center gap-1">
+                <button type="button" onClick={() => navigate({ page: "project", id: c.id })} className="flex items-center gap-1.5 rounded px-1 hover:bg-hover hover:text-text">
+                  <span className="h-2 w-2 rounded-full" style={{ background: c.color }} />
+                  {c.name}
+                </button>
+                <ChevronRight size={12} className="text-faint" />
+              </span>
+            ))}
+          </div>
+        )}
         <div className="flex items-center gap-4">
           <span className="flex h-12 w-12 items-center justify-center rounded-2xl text-[20px] font-bold text-white shadow-[0_8px_20px_-8px_var(--c)]" style={{ background: `linear-gradient(135deg, ${project.color}, color-mix(in srgb, ${project.color} 60%, #000))`, ["--c" as string]: project.color }}>
             {project.name.slice(0, 1).toUpperCase()}
@@ -149,6 +195,9 @@ export function ProjectPage({ id }: { id: string }) {
               )}
             </div>
           </div>
+          <Button onClick={() => setProjectDraft({ ...blankProject(), parentId: id, color: project.color })} title="Crea un sottoprogetto di questo progetto">
+            <FolderTree size={14} /> Sottoprogetto
+          </Button>
           <Button onClick={() => setProjectDraft(project)}>
             <Pencil size={14} /> Modifica
           </Button>
@@ -175,8 +224,14 @@ export function ProjectPage({ id }: { id: string }) {
                   icon={<Trash2 size={14} />}
                   onClick={async () => {
                     close();
-                    const ok = await confirm({ title: "Eliminare il progetto?", message: `«${project.name}» finirà nel cestino. Attività, appunti e diagrammi restano, senza progetto.`, confirmLabel: "Elimina", danger: true });
+                    const ok = await confirm({
+                      title: "Eliminare il progetto?",
+                      message: `«${project.name}» finirà nel cestino. Attività, appunti e diagrammi restano, senza progetto.${children.length ? " I sottoprogetti salgono di un livello." : ""}`,
+                      confirmLabel: "Elimina",
+                      danger: true,
+                    });
                     if (!ok) return;
+                    for (const c of list(projects).filter((c) => c.parentId === id)) await updateProject(c.id, { parentId: project.parentId });
                     for (const t of allTasks.filter((t) => t.projectId === id)) await useHub.getState().updateTask(t.id, { projectId: undefined, milestoneId: undefined });
                     await remove("projects", id, "Progetto");
                     navigate({ page: "projects" });
@@ -188,6 +243,21 @@ export function ProjectPage({ id }: { id: string }) {
             )}
           </Menu>
         </div>
+        {children.length > 0 && (
+          <div className="mt-4 flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 text-[11px] font-semibold uppercase tracking-[0.08em] text-faint">Sottoprogetti</span>
+            {children.map((c) => {
+              const n = allTasks.filter((t) => t.projectId && withDescendants(c.id, projects).includes(t.projectId) && isOpen(t) && !t.parentId).length;
+              return (
+                <button key={c.id} type="button" onClick={() => navigate({ page: "project", id: c.id })} className="glass flex items-center gap-1.5 rounded-full border border-line px-2.5 py-1 text-[12.5px] hover:border-accent">
+                  <span className="h-2 w-2 rounded-full" style={{ background: c.color }} />
+                  {c.name}
+                  {n > 0 && <span className="text-[11px] text-faint tabular">{n}</span>}
+                </button>
+              );
+            })}
+          </div>
+        )}
         <div className="mt-6 inline-flex gap-1 rounded-2xl bg-panel-2 p-1">
           <TabBtn t="tasks" icon={<ListChecks size={15} />} label="Attività" count={open.length} />
           <TabBtn t="notes" icon={<NotebookPen size={15} />} label="Appunti" />
@@ -198,6 +268,12 @@ export function ProjectPage({ id }: { id: string }) {
         {tab === "tasks" && (
           <div className="max-w-[880px]">
             <QuickAdd autoFocus big defaults={{ projectId: id }} placeholder={`Nuova attività in ${project.name}…`} />
+            {hasSubs && (
+              <label className="mt-3 flex w-fit cursor-pointer items-center gap-2 px-1 text-[12.5px] text-muted">
+                <input type="checkbox" checked={withSubs} onChange={(e) => setWithSubs(e.target.checked)} className="h-3.5 w-3.5 accent-[var(--accent)]" />
+                Includi le attività dei sottoprogetti
+              </label>
+            )}
             <div className="mt-6 flex flex-col gap-6">
               {groups.map((g) => (
                 <section key={g.key}>
@@ -206,7 +282,7 @@ export function ProjectPage({ id }: { id: string }) {
                   </div>
                   <div className="card p-1.5">
                     {g.tasks.map((t) => (
-                      <TaskRow key={t.id} task={t} now={now} showProject={false} />
+                      <TaskRow key={t.id} task={t} now={now} showProject={t.projectId !== id} />
                     ))}
                   </div>
                 </section>
@@ -220,7 +296,7 @@ export function ProjectPage({ id }: { id: string }) {
                   {showDone && (
                     <div className="card mt-2 p-1.5 opacity-80">
                       {done.map((t) => (
-                        <TaskRow key={t.id} task={t} now={now} showProject={false} />
+                        <TaskRow key={t.id} task={t} now={now} showProject={t.projectId !== id} />
                       ))}
                     </div>
                   )}

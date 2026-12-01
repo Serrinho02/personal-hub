@@ -1,3 +1,4 @@
+import { projectOptions } from "../core/projectTree";
 import clsx from "clsx";
 import { Bell, Copy, FileText, Plus, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -9,7 +10,7 @@ import { blankTask } from "../core/model";
 import { reminderTime } from "../core/schedule";
 import { PRIORITY_LABEL } from "../core/selectors";
 import type { Reminder, Task } from "../core/types";
-import { list, useHub } from "../store/hub";
+import { useHub } from "../store/hub";
 import { toast, useUi } from "../store/ui";
 import { RecurrenceEditor } from "./RecurrenceEditor";
 import { Button, Field, IconButton, Input, Menu, MenuItem, PRIORITY_COLORS, Select, TaskCheck, Textarea } from "./ui";
@@ -176,7 +177,7 @@ export function TaskEditor({ id }: { id: string }) {
   if (!task) return <div className="p-6 text-muted">Attività non trovata (forse eliminata).</div>;
   const update = (p: Partial<Task>) => updateTask(task.id, p);
   const done = task.status === "done" || task.status === "cancelled";
-  const activeProjects = list(projects).filter((p) => p.status !== "archived" || p.id === task.projectId);
+  const activeProjects = projectOptions(projects, (p) => p.status !== "archived" || p.id === task.projectId);
   const today = todayISO();
   const time = task.due && task.due.length > 10 ? task.due.slice(10) : "";
   const quick: [string, string][] = [
@@ -267,7 +268,7 @@ export function TaskEditor({ id }: { id: string }) {
               <option value="">Nessuno</option>
               {activeProjects.map((p) => (
                 <option key={p.id} value={p.id}>
-                  {p.name}
+                  {p.label}
                 </option>
               ))}
             </Select>

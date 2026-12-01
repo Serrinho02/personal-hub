@@ -1,3 +1,4 @@
+import { projectOptions } from "../core/projectTree";
 import clsx from "clsx";
 import { ArrowLeft, Check, ClipboardCopy, Copy, Download, FileDown, FileImage, FilePlus2, Loader2, MoreHorizontal, Network, NotebookPen, PenTool, Plus, Printer, Shapes, Trash2, Upload, Workflow } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -426,13 +427,11 @@ export function DiagramEditorPage({ id }: { id: string }) {
         />
         <Select value={diagram.projectId ?? ""} onChange={(e) => updateDiagram(id, { projectId: e.target.value || undefined })} className="h-8 w-52 text-[12.5px]">
           <option value="">Nessun progetto</option>
-          {list(projects)
-            .filter((p) => p.status !== "archived" || p.id === diagram.projectId)
-            .map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
+          {projectOptions(projects, (p) => p.status !== "archived" || p.id === diagram.projectId).map((p) => (
+            <option key={p.id} value={p.id}>
+              {p.label}
+            </option>
+          ))}
         </Select>
         <span className={clsx("ml-1 flex items-center gap-1 text-[11.5px]", status === "saved" ? "text-ok" : "text-muted")}>
           {status === "loading" && (

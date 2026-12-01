@@ -83,6 +83,7 @@ export function normalizeProject(raw: Record<string, unknown>): Project {
   return {
     ...base(raw),
     name: str(raw.name, "(senza nome)"),
+    parentId: optStr(raw.parentId),
     description: str(raw.description),
     categoryId: optStr(raw.categoryId),
     status: (statuses.includes(str(raw.status)) ? raw.status : "active") as Project["status"],

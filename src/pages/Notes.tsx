@@ -1,8 +1,9 @@
 import clsx from "clsx";
 import type { Editor } from "@tiptap/core";
-import { ChevronDown, ChevronRight, Download, FileText, Folder, FolderInput, FolderKanban, FolderOpen, FolderPlus, ListChecks, Loader2, MoreHorizontal, NotebookPen, Pin, Plus, Search, Trash2, Upload } from "lucide-react";
-import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react";
+import { ChevronDown, ChevronRight, Download, FileText, Folder, FolderInput, FolderKanban, FolderOpen, FolderPlus, ListChecks, Loader2, MoreHorizontal, NotebookPen, Pin, Plus, Search, Trash2, Upload, ZoomIn, ZoomOut } from "lucide-react";
+import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { EmojiPicker } from "../components/EmojiPicker";
+import { nextZoom } from "../components/editor/Toolbar";
 import { RichEditor } from "../components/editor/RichEditor";
 import { useParseContext } from "../components/hooks";
 import { taskFromParsed } from "../components/QuickAdd";
@@ -10,6 +11,7 @@ import { TaskRow } from "../components/TaskRow";
 import { Button, EmptyState, IconButton, Input, Menu, MenuItem, Select } from "../components/ui";
 import { relativeDay, todayISO } from "../core/dates";
 import { docToMarkdown, textToDoc, type PMNode } from "../core/markdown";
+import { ancestors as projectAncestors, projectTree, withDescendants } from "../core/projectTree";
 import { ancestors, canMoveInto, descendants, isFolder, isPdfNote, movePatches, moveTargets, sortPages, type MoveDest } from "../core/notesTree";
 import { parseCapture } from "../core/parser";
 import { norm } from "../core/search";
@@ -223,14 +225,14 @@ function TreeNode({ note, depth, selected, expanded }: { note: Note; depth: numb
 }
 
 /** Intestazione di sezione dell'albero (Pagine / progetto): accetta elementi trascinati, che vanno al primo livello. */
-function SectionHeader({ label, projectId, color }: { label: string; projectId?: string; color?: string }) {
+function SectionHeader({ label, projectId, color, depth = 0 }: { label: string; projectId?: string; color?: string; depth?: number }) {
   const { move, attachPdfs } = useNotes();
   const drop = useDropTarget(
     (id) => move(id, { projectId }),
     (files) => attachPdfs(files, undefined, projectId),
   );
   return (
-    <div {...drop.props} data-section={projectId ?? "none"} className={clsx("group flex items-center gap-1.5 rounded-md px-2 pb-1 pt-3 text-[10.5px] font-semibold uppercase tracking-wide text-faint", drop.over && "bg-accent-soft text-accent")}>
+    <div {...drop.props} data-section={projectId ?? "none"} style={{ paddingLeft: 8 + depth * 12 }} className={clsx("group flex items-center gap-1.5 rounded-md px-2 pb-1 pt-3 text-[10.5px] font-semibold uppercase tracking-wide text-faint", drop.over && "bg-accent-soft text-accent")}>
       {color && <span className="h-2 w-2 rounded-full" style={{ background: color }} />}
       <span className="flex-1 truncate">{label}</span>
       <Menu
@@ -253,14 +255,14 @@ function SectionHeader({ label, projectId, color }: { label: string; projectId?:
 function MoveMenuItems({ note, close }: { note: Note; close: () => void }) {
   const { all, move } = useNotes();
   const projects = useHub((s) => s.projects);
-  const groups: { id?: string; name: string; color?: string }[] = [{ name: "Senza progetto" }, ...list(projects).filter((p) => p.status !== "archived" || p.id === note.projectId).sort((a, b) => a.name.localeCompare(b.name)).map((p) => ({ id: p.id, name: p.name, color: p.color }))];
+  const groups: { id?: string; name: string; color?: string; depth?: number }[] = [{ name: "Senza progetto" }, ...projectTree(projects, (p) => p.status !== "archived" || p.id === note.projectId).map((t) => ({ id: t.project.id, name: t.project.name, color: t.project.color, depth: t.depth }))];
   const go = (dest: MoveDest) => (close(), move(note.id, dest));
   return (
     <div className="max-h-80 overflow-y-auto">
       {groups.map((g) => (
         <div key={g.id ?? "none"}>
           <MenuItem onClick={() => go({ projectId: g.id })}>
-            <span className="flex items-center gap-1.5 font-medium">
+            <span className="flex items-center gap-1.5 font-medium" style={{ paddingLeft: (g.depth ?? 0) * 12 }}>
               {g.color ? <span className="h-2 w-2 rounded-full" style={{ background: g.color }} /> : <NotebookPen size={12} />}
               {g.name}
               {!note.parentId && (note.projectId ?? "") === (g.id ?? "") && <span className="text-[11px] font-normal text-faint">(qui)</span>}
@@ -431,6 +433,44 @@ function PageView({ note }: { note: Note }) {
   const ctx = useParseContext();
   const [editor, setEditor] = useState<Editor | null>(null);
   const [openTodos, setOpenTodos] = useState(0);
+  const [zoom, setZoomState] = useState(() => {
+    const z = Number(localStorage.getItem("ph-note-zoom"));
+    return z >= 0.5 && z <= 2 ? z : 1;
+  });
+  const setZoom = (z: number) => {
+    const v = Math.round(Math.min(2, Math.max(0.5, z)) * 100) / 100;
+    setZoomState(v);
+    try {
+      localStorage.setItem("ph-note-zoom", String(v));
+    } catch {
+      /* solo interfaccia */
+    }
+  };
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const zoomRef = useRef(zoom);
+  zoomRef.current = zoom;
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    // Ctrl+rotella: zoom del testo (listener non passivo per bloccare lo zoom della finestra)
+    const wheel = (e: WheelEvent) => {
+      if (!e.ctrlKey) return;
+      e.preventDefault();
+      setZoom(nextZoom(zoomRef.current, e.deltaY < 0 ? 1 : -1));
+    };
+    const key = (e: KeyboardEvent) => {
+      if (!e.ctrlKey || e.altKey) return;
+      if (e.key === "+" || e.key === "=" || e.code === "NumpadAdd") (e.preventDefault(), setZoom(nextZoom(zoomRef.current, 1)));
+      else if (e.key === "-" || e.code === "NumpadSubtract") (e.preventDefault(), setZoom(nextZoom(zoomRef.current, -1)));
+      else if (e.key === "0" || e.code === "Numpad0") (e.preventDefault(), setZoom(1));
+    };
+    el.addEventListener("wheel", wheel, { passive: false });
+    window.addEventListener("keydown", key);
+    return () => {
+      el.removeEventListener("wheel", wheel);
+      window.removeEventListener("keydown", key);
+    };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
   const doc = useMemo(() => (note.doc ?? (note.body ? textToDoc(note.body) : undefined)) as PMNode | undefined, [note.doc, note.body]);
   const children = all.filter((n) => n.parentId === note.id).sort(sortPages);
   const linked = note.taskIds.map((id) => tasks[id]).filter(Boolean);
@@ -480,11 +520,16 @@ function PageView({ note }: { note: Note }) {
   };
 
   return (
-    <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-[820px] px-12 pb-16 pt-6">
+    <div ref={scrollRef} className="h-full overflow-y-auto">
+      <div className="mx-auto px-12 pb-16 pt-6" style={{ maxWidth: Math.max(820, Math.round(820 * zoom)) }}>
         <NoteHeader
           note={note}
-          onTitleEnter={() => editor?.commands.focus("start")}
+          onTitleEnter={() => {
+            if (!editor) return;
+            // focus immediato (il comando focus di tiptap aspetta il frame successivo e i primi tasti andrebbero persi)
+            editor.view.focus();
+            editor.commands.focus("start");
+          }}
           actions={
             openTodos > 0 && (
               <Button size="sm" onClick={extractTasks} title="Crea un'attività per ogni voce di checklist non spuntata">
@@ -548,6 +593,7 @@ function PageView({ note }: { note: Note }) {
           ownerId={note.id}
           doc={doc}
           toolbar
+          zoom={zoom}
           onReady={setEditor}
           onChange={(json, text) => {
             update(note.id, { doc: json, body: text.trim() });
@@ -556,6 +602,17 @@ function PageView({ note }: { note: Note }) {
         />
 
         <ChildList items={children} title="Sottopagine" />
+        <div className="glass sticky bottom-3 z-10 ml-auto mt-6 flex w-fit items-center gap-0.5 rounded-full border border-line px-1 py-0.5 text-muted shadow-sm" aria-label="Zoom">
+          <button type="button" aria-label="Riduci" title="Riduci (Ctrl+rotellina giù · Ctrl+-)" disabled={zoom <= 0.5} onClick={() => setZoom(nextZoom(zoom, -1))} className="flex h-6 w-6 items-center justify-center rounded-full hover:bg-hover disabled:opacity-30">
+            <ZoomOut size={13} />
+          </button>
+          <button type="button" title="Ripristina al 100% (Ctrl+0)" onClick={() => setZoom(1)} className="h-6 min-w-11 rounded-full px-1 text-[11.5px] tabular-nums hover:bg-hover">
+            {Math.round(zoom * 100)}%
+          </button>
+          <button type="button" aria-label="Ingrandisci" title="Ingrandisci (Ctrl+rotellina su · Ctrl++)" disabled={zoom >= 2} onClick={() => setZoom(nextZoom(zoom, 1))} className="flex h-6 w-6 items-center justify-center rounded-full hover:bg-hover disabled:opacity-30">
+            <ZoomIn size={13} />
+          </button>
+        </div>
         {linked.length > 0 && (
           <div className="mt-6 border-t border-line pt-3">
             <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-muted">Attività collegate</div>
@@ -641,7 +698,9 @@ export function NotesWorkspace({ projectId, selectedId, onSelect }: { projectId?
   const [q, setQ] = useState("");
   const [busy, setBusy] = useState(false);
   const everything = useMemo(() => list(notes), [notes]);
-  const all = useMemo(() => everything.filter((n) => !projectId || n.projectId === projectId), [everything, projectId]);
+  // nella pagina di un progetto compaiono anche gli appunti dei sottoprogetti
+  const scope = useMemo(() => (projectId ? withDescendants(projectId, projects) : null), [projectId, projects]);
+  const all = useMemo(() => everything.filter((n) => !scope || (n.projectId && scope.includes(n.projectId))), [everything, scope]);
   const current = selectedId ? notes[selectedId] : undefined;
 
   const actions: NotesActions = {
@@ -706,11 +765,8 @@ export function NotesWorkspace({ projectId, selectedId, onSelect }: { projectId?
 
   const roots = (pid?: string) => all.filter((n) => (!n.parentId || !notes[n.parentId]) && (n.projectId ?? "") === (pid ?? "")).sort(sortPages);
   const pinned = all.filter((n) => n.pinned);
-  const projectGroups = projectId
-    ? []
-    : list(projects)
-        .filter((p) => p.status !== "archived" || all.some((n) => n.projectId === p.id))
-        .sort((a, b) => a.name.localeCompare(b.name));
+  const baseDepth = projectId && projects[projectId] ? projectAncestors(projects[projectId], projects).length : 0;
+  const projectGroups = (scope ? projectTree(projects).filter((t) => scope.includes(t.project.id) && t.project.id !== projectId) : projectTree(projects, (p) => p.status !== "archived" || all.some((n) => n.projectId === p.id))).map((t) => ({ ...t.project, depth: scope ? t.depth - baseDepth - 1 : t.depth }));
 
   const renderRoots = (items: Note[]) => items.map((n) => <TreeNode key={n.id} note={n} depth={0} selected={selectedId} expanded={expanded} />);
 
@@ -768,7 +824,7 @@ export function NotesWorkspace({ projectId, selectedId, onSelect }: { projectId?
                 )}
                 {projectGroups.map((p) => (
                   <div key={p.id}>
-                    <SectionHeader label={p.name} projectId={p.id} color={p.color} />
+                    <SectionHeader label={p.name} projectId={p.id} color={p.color} depth={p.depth} />
                     {renderRoots(roots(p.id))}
                     {roots(p.id).length === 0 && <div className="px-3 pb-1 text-[11.5px] text-faint">Vuoto · trascina qui</div>}
                   </div>

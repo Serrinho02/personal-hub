@@ -8,6 +8,7 @@ import { asHubError, backend } from "../../lib/backend";
 import { toast } from "../../store/ui";
 import { baseExtensions, slashItems } from "./extensions";
 import { ColorMenu, FormatToolbar, setLink } from "./Toolbar";
+import { OwnerContext } from "./ImageView";
 
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/svg+xml"];
 
@@ -60,10 +61,12 @@ export interface RichEditorProps {
   onReady?: (editor: Editor) => void;
   /** barra di formattazione completa in alto (stile Word) */
   toolbar?: boolean;
+  /** ingrandimento del testo (1 = 100%) */
+  zoom?: number;
 }
 
 /** Editor a blocchi in stile Notion: «/» per i blocchi, immagini incollate o trascinate, tabelle, checklist, toggle. */
-export function RichEditor({ ownerId, doc, onChange, placeholder = "Scrivi, oppure premi «/» per inserire un blocco…", className, onReady, toolbar }: RichEditorProps) {
+export function RichEditor({ ownerId, doc, onChange, placeholder = "Scrivi, oppure premi «/» per inserire un blocco…", className, onReady, toolbar, zoom = 1 }: RichEditorProps) {
   const fileRef = useRef<HTMLInputElement>(null);
   const changeRef = useRef(onChange);
   changeRef.current = onChange;
@@ -204,7 +207,11 @@ export function RichEditor({ ownerId, doc, onChange, placeholder = "Scrivi, oppu
         </div>
       </BubbleMenu>
       {toolbar && <FormatToolbar editor={editor} />}
-      <EditorContent editor={editor} />
+      <div style={zoom !== 1 ? { zoom } : undefined} data-zoom={zoom}>
+        <OwnerContext.Provider value={ownerId}>
+          <EditorContent editor={editor} />
+        </OwnerContext.Provider>
+      </div>
       <input
         ref={fileRef}
         type="file"

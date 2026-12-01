@@ -1,19 +1,24 @@
 import { useEffect, useState } from "react";
 import { CATEGORY_COLORS } from "../core/model";
+import { canSetParent, projectTree } from "../core/projectTree";
 import type { Project } from "../core/types";
 import { useHub } from "../store/hub";
-import { Button, Field, Input, Modal, Textarea } from "./ui";
+import { Button, Field, Input, Modal, Select, Textarea } from "./ui";
 
 export function ProjectEditor({ project, onClose, onSaved }: { project: Project; onClose: () => void; onSaved?: (p: Project) => void }) {
   const save = useHub((s) => s.save);
-  const [d, setD] = useState(project);
-  useEffect(() => setD(project), [project]);
+  const projects = useHub((s) => s.projects);
+  const parents = projectTree(projects, (p) => p.status !== "archived" || p.id === project.parentId).filter((t) => canSetParent(project.id, t.project.id, projects));
+  // un progetto nuovo parte con il nome vuoto, non con il segnaposto
+  const initial = !project.rev && project.name === "(senza nome)" ? { ...project, name: "" } : project;
+  const [d, setD] = useState(initial);
+  useEffect(() => setD(!project.rev && project.name === "(senza nome)" ? { ...project, name: "" } : project), [project]);
   const set = (p: Partial<Project>) => setD({ ...d, ...p });
   return (
     <Modal
       open
       onClose={onClose}
-      title={project.rev ? "Modifica progetto" : "Nuovo progetto"}
+      title={project.rev ? "Modifica progetto" : project.parentId ? "Nuovo sottoprogetto" : "Nuovo progetto"}
       width={480}
       footer={
         <>
@@ -47,6 +52,16 @@ export function ProjectEditor({ project, onClose, onSaved }: { project: Project;
             }}
             placeholder="es. Migrazione firewall cliente"
           />
+        </Field>
+        <Field label="Sottoprogetto di">
+          <Select value={d.parentId ?? ""} onChange={(e) => set({ parentId: e.target.value || undefined })} aria-label="Progetto padre">
+            <option value="">— Nessuno (progetto principale) —</option>
+            {parents.map((t) => (
+              <option key={t.project.id} value={t.project.id}>
+                {"\u00a0\u00a0\u00a0".repeat(t.depth) + (t.depth ? "↳ " : "") + t.project.name}
+              </option>
+            ))}
+          </Select>
         </Field>
         <Field label="Descrizione (facoltativa)">
           <Textarea rows={2} value={d.description} onChange={(e) => set({ description: e.target.value })} />

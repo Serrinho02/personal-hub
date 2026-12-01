@@ -1,4 +1,5 @@
 import clsx from "clsx";
+import { projectPath, projectTree } from "../core/projectTree";
 import { Bell, BellOff, CalendarClock, CornerDownLeft, File as FileIcon, Flag, FolderPlus, Hash, Paperclip, Plus, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { CATEGORY_COLORS } from "../core/model";
@@ -73,6 +74,8 @@ interface Suggestion {
   /** parole che, scritte per intero, valgono come conferma */
   words?: string;
 }
+const startsWith = (name: string, q: string) => normWordLoose(name).startsWith(normWordLoose(q));
+const normWordLoose = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[-_]/g, " ").trim();
 type Over = { projectId?: string; due?: string; priority?: Priority };
 const normWord = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase().replace(/[^a-z0-9]+/g, "");
 
@@ -80,9 +83,9 @@ const normWord = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "
 export function ProjectMenu({ value, onPick, close }: { value?: string; onPick: (id: string | null) => void; close: () => void }) {
   const projects = useHub((s) => s.projects);
   const [q, setQ] = useState("");
-  const list = Object.values(projects)
-    .filter((p) => p.status !== "archived" && p.status !== "done" && matches(q, p.name))
-    .sort((a, b) => a.name.localeCompare(b.name));
+  const tree = projectTree(projects, (p) => p.status !== "archived" && p.status !== "done").filter((t) => matches(q, t.project.name));
+  const list = tree.map((t) => t.project).sort((a, b) => (q ? Number(startsWith(b.name, q)) - Number(startsWith(a.name, q)) : 0));
+  const depthOf = Object.fromEntries(tree.map((t) => [t.project.id, q ? 0 : t.depth]));
   const exact = Object.values(projects).some((p) => p.name.toLowerCase() === q.trim().toLowerCase());
   const create = async () => {
     const p = await createProject(q.trim());
@@ -105,9 +108,10 @@ export function ProjectMenu({ value, onPick, close }: { value?: string; onPick: 
         className="m-1 h-8 rounded-md border border-line bg-panel-2 px-2 text-[12.5px] outline-none focus:border-accent"
       />
       {list.map((p) => (
-        <button key={p.id} type="button" onClick={() => (onPick(p.id), close())} className={clsx("flex h-8 items-center gap-2 rounded-md px-2 text-left text-[13px] hover:bg-hover", value === p.id && "font-semibold text-accent")}>
-          <span className="h-2.5 w-2.5 rounded-full" style={{ background: p.color }} />
+        <button key={p.id} type="button" onClick={() => (onPick(p.id), close())} title={projectPath(p, projects)} className={clsx("flex h-8 items-center gap-2 rounded-md px-2 text-left text-[13px] hover:bg-hover", value === p.id && "font-semibold text-accent")} style={{ paddingLeft: 8 + depthOf[p.id] * 14 }}>
+          <span className="h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: p.color }} />
           <span className="flex-1 truncate">{p.name}</span>
+          {q && p.parentId && projects[p.parentId] && <span className="max-w-[45%] truncate text-[11px] text-faint">{projectPath(projects[p.parentId], projects)}</span>}
         </button>
       ))}
       {q.trim() && !exact && (
@@ -262,11 +266,12 @@ export function QuickAdd({
     if (!trigger) return [];
     const q = trigger.query;
     if (trigger.char === "#") {
-      const list = Object.values(projects)
-        .filter((p) => p.status !== "archived" && p.status !== "done" && matches(q, p.name))
-        .sort((a, b) => a.name.localeCompare(b.name))
+      const list = projectTree(projects, (p) => p.status !== "archived" && p.status !== "done")
+        .map((t) => t.project)
+        .filter((p) => matches(q, p.name))
+        .sort((a, b) => Number(startsWith(b.name, q)) - Number(startsWith(a.name, q)))
         .slice(0, 8)
-        .map<Suggestion>((p) => ({ key: p.id, label: p.name, icon: <span className="h-2.5 w-2.5 rounded-full" style={{ background: p.color }} />, run: () => (setPickedProject(p.id), complete(trigger)), over: { projectId: p.id }, words: p.name }));
+        .map<Suggestion>((p) => ({ key: p.id, label: p.name, hint: p.parentId && projects[p.parentId] ? projectPath(projects[p.parentId], projects) : undefined, icon: <span className="h-2.5 w-2.5 rounded-full" style={{ background: p.color }} />, run: () => (setPickedProject(p.id), complete(trigger)), over: { projectId: p.id }, words: p.name }));
       const exact = Object.values(projects).some((p) => p.name.toLowerCase() === q.toLowerCase());
       if (q && !exact)
         list.push({

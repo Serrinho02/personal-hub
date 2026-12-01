@@ -158,7 +158,7 @@ export function Modal({ open, onClose, title, children, width = 520, footer }: {
   if (!open) return null;
   return createPortal(
     <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/30 pt-[10vh]" onMouseDown={onClose}>
-      <div className="anim-fade flex max-h-[80vh] flex-col overflow-hidden rounded-xl border border-line bg-panel shadow-2xl" style={{ width }} onMouseDown={(e) => e.stopPropagation()}>
+      <div role="dialog" aria-modal="true" aria-label={title} className="anim-fade flex max-h-[80vh] flex-col overflow-hidden rounded-xl border border-line bg-panel shadow-2xl" style={{ width }} onMouseDown={(e) => e.stopPropagation()}>
         <div className="flex items-center justify-between border-b border-line px-4 py-3">
           <h2 className="text-[15px] font-semibold">{title}</h2>
           <IconButton title="Chiudi" onClick={onClose}>

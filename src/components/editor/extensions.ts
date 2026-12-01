@@ -9,7 +9,8 @@ import Image from "@tiptap/extension-image";
 import { TaskItem, TaskList } from "@tiptap/extension-list";
 import { TableKit } from "@tiptap/extension-table";
 import { Placeholder } from "@tiptap/extensions";
-import { ReactRenderer } from "@tiptap/react";
+import { ReactNodeViewRenderer, ReactRenderer } from "@tiptap/react";
+import { ImageView } from "./ImageView";
 import StarterKit from "@tiptap/starter-kit";
 import Suggestion from "@tiptap/suggestion";
 import { backend } from "../../lib/backend";
@@ -29,7 +30,19 @@ export function toImageRef(src: string | null): string | null {
   return src;
 }
 
-/** Immagine ridimensionabile; nel file salva il percorso relativo alla cartella dati. */
+const dataAttr = (key: string, html: string, parse: (v: string) => unknown = (v) => v) => ({
+  default: null,
+  parseHTML: (el: HTMLElement) => {
+    const v = el.getAttribute(`data-${html}`);
+    return v == null ? null : parse(v);
+  },
+  renderHTML: (attrs: Record<string, unknown>) => (attrs[key] == null ? {} : { [`data-${html}`]: String(attrs[key]) }),
+});
+
+/**
+ * Immagine in stile Word: maniglie per la dimensione, allineamento, bordo, angoli, ombra e
+ * modifica (ritaglio, disegno…). Nel file salva il percorso relativo alla cartella dati.
+ */
 export const HubImage = Image.extend({
   addAttributes() {
     return {
@@ -39,9 +52,27 @@ export const HubImage = Image.extend({
         parseHTML: (el: HTMLElement) => toImageRef(el.getAttribute("src")),
         renderHTML: (attrs: Record<string, unknown>) => ({ src: attrs.src ? backend().assetUrl(String(attrs.src)) : null }),
       },
+      width: {
+        default: null,
+        parseHTML: (el: HTMLElement) => {
+          const w = el.getAttribute("width") ?? el.style.width;
+          if (!w) return null;
+          return /%$/.test(w) ? w : Number.parseInt(w, 10) || null;
+        },
+        renderHTML: (attrs: Record<string, unknown>) => (attrs.width == null ? {} : { width: String(attrs.width) }),
+      },
+      height: { default: null, renderHTML: () => ({}) },
+      align: dataAttr("align", "align"),
+      border: dataAttr("border", "border"),
+      borderColor: dataAttr("borderColor", "border-color"),
+      radius: dataAttr("radius", "radius", (v) => Number(v)),
+      shadow: dataAttr("shadow", "shadow", (v) => v === "true"),
     };
   },
-}).configure({ allowBase64: true, resize: { enabled: true, minWidth: 80, minHeight: 40, alwaysPreserveAspectRatio: true } });
+  addNodeView() {
+    return ReactNodeViewRenderer(ImageView);
+  },
+}).configure({ allowBase64: true });
 
 /** Voce di checklist che può essere collegata a un'attività creata dalla nota. */
 export const HubTaskItem = TaskItem.extend({

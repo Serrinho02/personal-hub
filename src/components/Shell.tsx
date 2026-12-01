@@ -1,13 +1,58 @@
 import clsx from "clsx";
-import { AlertTriangle, CheckCircle2, Info, ListChecks, Lock, Moon, Network, NotebookPen, PanelLeftClose, PanelLeftOpen, PanelRightOpen, Plus, Router, Search, Settings as SettingsIcon, StickyNote, Sun, Trash2, X, XCircle } from "lucide-react";
-import { useMemo, type ReactNode } from "react";
+import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Info, ListChecks, Lock, Moon, Network, NotebookPen, PanelLeftClose, PanelLeftOpen, PanelRightOpen, Plus, Router, Search, Settings as SettingsIcon, StickyNote, Sun, Trash2, X, XCircle } from "lucide-react";
+import { useMemo, useState, type ReactNode } from "react";
 import { blankProject } from "../core/model";
+import { ancestors, projectPath, projectTree } from "../core/projectTree";
 import { isOpen, isOverdue } from "../core/selectors";
 import { backend } from "../lib/backend";
-import { list, useHub, useTasks } from "../store/hub";
+import { useHub, useTasks } from "../store/hub";
 import { useUi, type Page } from "../store/ui";
 import { useNow } from "./hooks";
 import { Button, Kbd, Modal } from "./ui";
+
+function ProjectNavItem({ id, name, color, depth, hasChildren, open, onToggle, onAdd }: { id: string; name: string; color: string; depth: number; hasChildren: boolean; open: boolean; onToggle: () => void; onAdd: () => void }) {
+  const active = useUi((s) => s.route.page === "project" && s.route.id === id);
+  const navigate = useUi((s) => s.navigate);
+  return (
+    <div
+      role="button"
+      tabIndex={0}
+      data-project={id}
+      aria-label={name}
+      aria-current={active ? "page" : undefined}
+      onClick={() => navigate({ page: "project", id })}
+      onKeyDown={(e) => e.key === "Enter" && navigate({ page: "project", id })}
+      className={clsx("group flex h-8 w-full cursor-default items-center gap-1.5 rounded-xl pr-1.5 text-[13.5px] transition-all", active ? "glass font-medium text-text shadow-[0_1px_2px_rgba(0,0,0,.05),0_4px_12px_-6px_rgba(0,0,0,.18)]" : "text-muted hover:bg-panel/60 hover:text-text")}
+      style={{ paddingLeft: 6 + depth * 14 }}
+    >
+      <button
+        type="button"
+        aria-label={open ? `Comprimi ${name}` : `Espandi ${name}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggle();
+        }}
+        className={clsx("flex h-5 w-4 shrink-0 items-center justify-center rounded text-faint hover:text-text", !hasChildren && "invisible")}
+      >
+        {open ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+      </button>
+      <span className="block h-2.5 w-2.5 shrink-0 rounded-full" style={{ background: color, opacity: depth ? 0.75 : 1 }} />
+      <span className="ml-1 flex-1 truncate text-left">{name}</span>
+      <button
+        type="button"
+        title="Nuovo sottoprogetto"
+        aria-label={`Nuovo sottoprogetto di ${name}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          onAdd();
+        }}
+        className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-faint opacity-0 hover:bg-panel hover:text-text group-hover:opacity-100"
+      >
+        <Plus size={12} />
+      </button>
+    </div>
+  );
+}
 
 function NavItem({ page, icon, label, count, tone, id, hint }: { page: Page; icon: ReactNode; label: string; count?: number; tone?: "danger"; id?: string; hint?: string }) {
   const route = useUi((s) => s.route);
@@ -48,9 +93,25 @@ export function Sidebar() {
     const open = tasks.filter((t) => isOpen(t) && !t.parentId);
     return { open: open.length, overdue: open.filter((t) => isOverdue(t, now)).length };
   }, [tasks, now]);
-  const activeProjects = list(projects)
-    .filter((p) => p.status !== "archived" && p.status !== "done")
-    .sort((a, b) => a.name.localeCompare(b.name));
+  const activeProjects = projectTree(projects, (p) => p.status !== "archived" && p.status !== "done");
+  const [closed, setClosed] = useState<string[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem("ph-proj-closed") ?? "[]");
+    } catch {
+      return [];
+    }
+  });
+  const toggleOpen = (id: string) => {
+    const next = closed.includes(id) ? closed.filter((x) => x !== id) : [...closed, id];
+    setClosed(next);
+    try {
+      localStorage.setItem("ph-proj-closed", JSON.stringify(next));
+    } catch {
+      /* solo interfaccia */
+    }
+  };
+  // un progetto è nascosto se uno dei suoi padri è chiuso
+  const visible = activeProjects.filter((t) => !ancestors(t.project, projects).some((a) => closed.includes(a.id)));
   const dark = settings.theme === "dark" || (settings.theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
   return (
     <aside aria-label="Navigazione" data-collapsed={collapsed || undefined} className={clsx("flex h-full shrink-0 flex-col pb-3 pt-4 transition-[width] duration-200", collapsed ? "w-[64px] px-2" : "w-[248px] px-3")}>
@@ -95,9 +156,13 @@ export function Sidebar() {
         </button>
       </div>
       <div className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-y-auto">
-        {activeProjects.map((p) => (
-          <NavItem key={p.id} page="project" id={p.id} icon={<span className="mx-[3px] block h-2.5 w-2.5 rounded-full" style={{ background: p.color }} />} label={p.name} />
-        ))}
+        {visible.map(({ project: p, depth, hasChildren }) =>
+          collapsed ? (
+            <NavItem key={p.id} page="project" id={p.id} icon={<span className="mx-[3px] block h-2.5 w-2.5 rounded-full" style={{ background: p.color, opacity: depth ? 0.6 : 1 }} />} label={projectPath(p, projects)} />
+          ) : (
+            <ProjectNavItem key={p.id} id={p.id} name={p.name} color={p.color} depth={depth} hasChildren={hasChildren} open={!closed.includes(p.id)} onToggle={() => toggleOpen(p.id)} onAdd={() => setProjectDraft({ ...blankProject(), parentId: p.id, color: p.color })} />
+          ),
+        )}
         {activeProjects.length === 0 && !collapsed && <div className="px-3 py-1 text-[12px] text-faint">Nessun progetto</div>}
       </div>
       <div className="mt-2 flex flex-col gap-0.5 border-t border-line pt-2">

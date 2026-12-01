@@ -114,6 +114,8 @@ export interface Milestone {
 
 export interface Project extends Base {
   name: string;
+  /** progetto padre: i sottoprogetti si annidano senza limiti di livello */
+  parentId?: string;
   description: string;
   categoryId?: string;
   status: ProjectStatus;

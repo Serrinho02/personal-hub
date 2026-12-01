@@ -6,10 +6,11 @@ import { QuickAdd } from "../components/QuickAdd";
 import { TaskRow } from "../components/TaskRow";
 import { addDaysISO, datePart, diffDays, formatDayHeader, formatLong, todayISO } from "../core/dates";
 import { isOpen, isOverdue, PRIORITY_LABEL } from "../core/selectors";
+import { expandSelection, projectTree, withDescendants } from "../core/projectTree";
 import { applyFilter, EMPTY_FILTER, isFiltered, matchPriorities, matchProjects, matchWhen, toggle, type TaskFilter, type When } from "../core/taskFilter";
 import { PRIORITY_COLORS } from "../components/ui";
 import type { Priority, Task } from "../core/types";
-import { list, useHub, useTasks } from "../store/hub";
+import { useHub, useTasks } from "../store/hub";
 
 const FILTER_KEY = "ph-task-filter";
 function loadFilter(): TaskFilter {
@@ -167,11 +168,16 @@ export function TasksPage() {
     }),
     [open, today],
   );
-  const filtered = useMemo(() => applyFilter(open, filter, today), [open, filter, today]);
+  // un progetto scelto comprende anche i suoi sottoprogetti
+  const eff = useMemo(() => ({ ...filter, projects: expandSelection(filter.projects, projects) }), [filter, projects]);
+  const filtered = useMemo(() => applyFilter(open, eff, today), [open, eff, today]);
   // i numeri di ogni pulsante tengono conto degli altri filtri attivi
-  const countFor = (f: Partial<TaskFilter>) => applyFilter(open, { ...filter, ...f }, today).length;
-  const priorityCount = (p: Priority) => open.filter((t) => t.priority === p && matchWhen(t, filter.when, today) && matchProjects(t, filter.projects)).length;
-  const projectCount = (id: string) => open.filter((t) => (t.projectId ?? "") === id && matchWhen(t, filter.when, today) && matchPriorities(t, filter.priorities)).length;
+  const countFor = (f: Partial<TaskFilter>) => applyFilter(open, { ...eff, ...f }, today).length;
+  const priorityCount = (p: Priority) => open.filter((t) => t.priority === p && matchWhen(t, filter.when, today) && matchProjects(t, eff.projects)).length;
+  const projectCount = (id: string) => {
+    const ids = id ? withDescendants(id, projects) : [""];
+    return open.filter((t) => ids.includes(t.projectId ?? "") && matchWhen(t, filter.when, today) && matchPriorities(t, filter.priorities)).length;
+  };
   const groups = useMemo(() => groupTasks(filtered, now), [filtered, now]);
   const doneToday = top.filter((t) => t.status === "done" && t.completedAt && datePart(t.completedAt) === today);
   const dueToday = open.filter((t) => t.due && datePart(t.due) <= today).length + doneToday.length;
@@ -179,13 +185,11 @@ export function TasksPage() {
     () =>
       top
         .filter((t) => (t.status === "done" || t.status === "cancelled") && t.completedAt && datePart(t.completedAt) >= addDaysISO(today, -7))
-        .filter((t) => matchProjects(t, filter.projects) && matchPriorities(t, filter.priorities))
+        .filter((t) => matchProjects(t, eff.projects) && matchPriorities(t, filter.priorities))
         .sort((a, b) => (b.completedAt ?? "").localeCompare(a.completedAt ?? "")),
-    [top, today, filter],
+    [top, today, filter, eff],
   );
-  const projectList = list(projects)
-    .filter((p) => (p.status !== "archived" && p.status !== "done" && open.some((t) => t.projectId === p.id)) || filter.projects.includes(p.id))
-    .sort((a, b) => a.name.localeCompare(b.name));
+  const projectList = projectTree(projects, (p) => (p.status !== "archived" && p.status !== "done" && open.some((t) => t.projectId === p.id)) || filter.projects.includes(p.id));
   const hasNoProject = open.some((t) => !t.projectId) || filter.projects.includes("");
   // un solo progetto scelto: le nuove attività finiscono lì
   const project = filter.projects.length === 1 && filter.projects[0] ? projects[filter.projects[0]] : undefined;
@@ -246,8 +250,9 @@ export function TasksPage() {
           </div>
           {(projectList.length > 0 || hasNoProject) && (
             <div className="flex flex-wrap items-center gap-2">
-              {projectList.map((p) => (
-                <Pill key={p.id} active={filter.projects.includes(p.id)} color={p.color} title="Puoi scegliere più progetti insieme" onClick={() => setFilter({ ...filter, projects: toggle(filter.projects, p.id) })}>
+              {projectList.map(({ project: p, depth, hasChildren }) => (
+                <Pill key={p.id} active={filter.projects.includes(p.id)} color={p.color} title={hasChildren ? "Comprende i sottoprogetti · puoi scegliere più progetti insieme" : "Puoi scegliere più progetti insieme"} onClick={() => setFilter({ ...filter, projects: toggle(filter.projects, p.id) })}>
+                  {depth > 0 && <span className="text-faint">{"↳".padStart(depth, "\u00a0")}</span>}
                   {p.name} <span className="opacity-60 tabular">{projectCount(p.id)}</span>
                 </Pill>
               ))}
