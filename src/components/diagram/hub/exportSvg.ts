@@ -3,9 +3,9 @@
  * a partire dai dati del diagramma. Funziona allo stesso modo in WebView2 e WebKit e si apre
  * correttamente anche in PowerPoint, Visio e nei browser.
  */
-import { getBezierPath, getSmoothStepPath, getStraightPath, Position } from "@xyflow/react";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { absolutize, alongPath, edgeRoute, nodeSize } from "./geometry";
 import { deviceColor, deviceIcon, type DeviceData, type HubEdge, type HubNode } from "./nodes";
 
 const FONT = "Segoe UI, Inter, Helvetica, Arial, sans-serif";
@@ -53,34 +53,11 @@ function textBlock(lines: string[], cx: number, firstBaseline: number, opts: { s
     .join("");
 }
 
-const size = (n: HubNode) => ({
-  w: n.measured?.width ?? n.width ?? (n.type === "device" ? 124 : 140),
-  h: n.measured?.height ?? n.height ?? (n.type === "device" ? 90 : 60),
-});
+const size = nodeSize;
 
-/** Coordinate di un punto di connessione (stessa geometria dei nodi a schermo). */
-function handlePoint(n: HubNode, side: string | null | undefined): { x: number; y: number; pos: Position } {
-  const { w, h } = size(n);
-  let box = { x: n.position.x, y: n.position.y, w, h };
-  if (n.type === "device") {
-    if (side === "b" || !side) return { x: n.position.x + w / 2, y: n.position.y + h, pos: Position.Bottom };
-    box = { x: n.position.x + (w - 58) / 2, y: n.position.y, w: 58, h: 58 };
-  }
-  switch (side) {
-    case "t":
-      return { x: box.x + box.w / 2, y: box.y, pos: Position.Top };
-    case "r":
-      return { x: box.x + box.w, y: box.y + box.h / 2, pos: Position.Right };
-    case "l":
-      return { x: box.x, y: box.y + box.h / 2, pos: Position.Left };
-    default:
-      return { x: box.x + box.w / 2, y: box.y + box.h, pos: Position.Bottom };
-  }
-}
-
-function iconSvg(d: DeviceData, color: string, x: number, y: number) {
-  if (d.image) return `<image href="${esc(d.image)}" x="${x - 5.5}" y="${y - 5.5}" width="38" height="38" preserveAspectRatio="xMidYMid meet"/>`;
-  const markup = renderToStaticMarkup(createElement(deviceIcon(d), { size: 27, strokeWidth: 1.7, color }));
+function iconSvg(d: DeviceData, color: string, x: number, y: number, size = 27) {
+  if (d.image) return `<image href="${esc(d.image)}" x="${x - size * 0.2}" y="${y - size * 0.2}" width="${size * 1.4}" height="${size * 1.4}" preserveAspectRatio="xMidYMid meet"/>`;
+  const markup = renderToStaticMarkup(createElement(deviceIcon(d), { size, strokeWidth: 1.7, color }));
   return `<g transform="translate(${x},${y})">${markup}</g>`;
 }
 
@@ -95,6 +72,35 @@ function nodeSvg(n: HubNode): string {
       `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="16" fill="${tint(c, 6)}" stroke="${tint(c, 55)}" stroke-width="1.5" stroke-dasharray="6 5"/>` +
       `<rect x="${x + 12}" y="${y - 11}" width="${tw}" height="22" rx="11" fill="${c}"/>` +
       `<text x="${x + 12 + tw / 2}" y="${y + 4}" text-anchor="middle" font-family="${FONT}" font-size="11" font-weight="700" letter-spacing="0.6" fill="#ffffff">${esc(title)}</text>`
+    );
+  }
+  if (n.type === "point") return "";
+  if (n.type === "chassis") {
+    const c = deviceColor(n.data);
+    const sub = n.data.sub ? n.data.sub.replace(/\n/g, " · ") : "";
+    const tag = (n.data.vdomLabel ?? "VDOM").toUpperCase();
+    const tw = tag.length * 6.4 + 16;
+    return (
+      `<rect x="${x}" y="${y + 2}" width="${w}" height="${h}" rx="18" fill="#000" opacity="0.05"/>` +
+      `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="18" fill="${tint(c, 6)}" stroke="${tint(c, 45)}" stroke-width="1.5"/>` +
+      `<line x1="${x}" y1="${y + 46}" x2="${x + w}" y2="${y + 46}" stroke="${tint(c, 28)}"/>` +
+      `<rect x="${x + 12}" y="${y + 7}" width="32" height="32" rx="10" fill="${tint(c, 16)}" stroke="${tint(c, 38)}"/>` +
+      iconSvg(n.data, c, x + 19.5, y + 14.5, 17) +
+      `<text x="${x + 54}" y="${y + (sub ? 21 : 27)}" font-family="${FONT}" font-size="12.5" font-weight="600" fill="${TEXT}">${esc(n.data.label)}</text>` +
+      (sub ? `<text x="${x + 54}" y="${y + 35}" font-family="${MONO}" font-size="10.5" fill="${MUTED}">${esc(sub)}</text>` : "") +
+      `<rect x="${x + w - 12 - tw}" y="${y + 14}" width="${tw}" height="18" rx="9" fill="${tint(c, 18)}"/>` +
+      `<text x="${x + w - 12 - tw / 2}" y="${y + 26.5}" text-anchor="middle" font-family="${FONT}" font-size="10" font-weight="700" letter-spacing="0.5" fill="${c}">${esc(tag)}</text>`
+    );
+  }
+  if (n.type === "vdom") {
+    const c = n.data.color ?? "#6366f1";
+    const sub = n.data.sub ? n.data.sub.split("\n") : [];
+    return (
+      `<rect x="${x}" y="${y}" width="${w}" height="${h}" rx="12" fill="#ffffff" stroke="${tint(c, 55)}" stroke-width="1.5"/>` +
+      `<path d="M${x + 1},${y + 28} V${y + 12} Q${x + 1},${y + 1} ${x + 12},${y + 1} H${x + w - 12} Q${x + w - 1},${y + 1} ${x + w - 1},${y + 12} V${y + 28} Z" fill="${tint(c, 14)}"/>` +
+      `<circle cx="${x + 14}" cy="${y + 14.5}" r="4" fill="${c}"/>` +
+      `<text x="${x + 24}" y="${y + 18.5}" font-family="${FONT}" font-size="12" font-weight="600" fill="${TEXT}">${esc(n.data.label)}</text>` +
+      sub.map((l, k) => `<text x="${x + 10}" y="${y + 44 + k * 14}" font-family="${MONO}" font-size="10.5" fill="${MUTED}">${esc(l)}</text>`).join("")
     );
   }
   if (n.type === "note") {
@@ -162,24 +168,29 @@ function edgeSvg(e: HubEdge, byId: Map<string, HubNode>, markers: Set<string>): 
   const t = byId.get(e.target);
   if (!s || !t) return { path: "", label: "" };
   const d = { path: "smooth", arrow: "none", ...(e.data ?? {}) } as NonNullable<HubEdge["data"]>;
-  const a = handlePoint(s, e.sourceHandle);
-  const b = handlePoint(t, e.targetHandle);
-  const args = { sourceX: a.x, sourceY: a.y, sourcePosition: a.pos, targetX: b.x, targetY: b.y, targetPosition: b.pos };
-  const [path, lx, ly] = d.path === "straight" ? getStraightPath(args) : d.path === "bezier" ? getBezierPath(args) : getSmoothStepPath({ ...args, borderRadius: d.path === "step" ? 0 : 14, offset: 22 });
+  const r = edgeRoute(e, s, t);
   const color = d.color ?? "#64748b";
   const mid = `arrow-${color.replace("#", "")}`;
   if (d.arrow !== "none") markers.add(color);
-  const out = `<path d="${path}" fill="none" stroke="${color}" stroke-width="${d.width ?? 1.75}"${d.dashed || d.animated ? ' stroke-dasharray="6 5"' : ""}${d.arrow !== "none" ? ` marker-end="url(#${mid})"` : ""}${d.arrow === "both" ? ` marker-start="url(#${mid})"` : ""} stroke-linejoin="round"/>`;
+  let out = `<path d="${r.d}" fill="none" stroke="${color}" stroke-width="${d.width ?? 1.75}"${d.dashed || d.animated ? ' stroke-dasharray="6 5"' : ""}${d.arrow !== "none" ? ` marker-end="url(#${mid})"` : ""}${d.arrow === "both" ? ` marker-start="url(#${mid})"` : ""} stroke-linejoin="round" stroke-linecap="round"/>`;
+  if (d.linkType === "trunk") out += `<path d="${r.d}" fill="none" stroke="#ffffff" stroke-width="${Math.max(1, (d.width ?? 3) / 3)}"/>`;
   let label = "";
   if (d.label) {
     const w = d.label.length * 6.4 + 18;
-    label = `<rect x="${lx - w / 2}" y="${ly - 10}" width="${w}" height="20" rx="10" fill="#ffffff" stroke="${tint(color, 40)}"/><text x="${lx}" y="${ly + 4}" text-anchor="middle" font-family="${FONT}" font-size="11" font-weight="500" fill="${TEXT}">${esc(d.label)}</text>`;
+    label = `<rect x="${r.label.x - w / 2}" y="${r.label.y - 10}" width="${w}" height="20" rx="10" fill="#ffffff" stroke="${tint(color, 40)}"/><text x="${r.label.x}" y="${r.label.y + 4}" text-anchor="middle" font-family="${FONT}" font-size="11" font-weight="500" fill="${TEXT}">${esc(d.label)}</text>`;
   }
-  return { path: out, label };
+  const port = (text: string | undefined, fromEnd: boolean) => {
+    if (!text) return "";
+    const p = alongPath(r.points.length ? r.points : [r.start, r.end], 26, fromEnd);
+    const w = text.length * 5.9 + 10;
+    return `<rect x="${p.x - w / 2}" y="${p.y - 8}" width="${w}" height="16" rx="4" fill="#ffffff" stroke="${tint(color, 30)}"/><text x="${p.x}" y="${p.y + 3.5}" text-anchor="middle" font-family="${MONO}" font-size="9.5" fill="${MUTED}">${esc(text)}</text>`;
+  };
+  return { path: out, label: label + port(d.sourceLabel, false) + port(d.targetLabel, true) };
 }
 
-export function sceneToSvg(nodes: HubNode[], edges: HubEdge[], title?: string): { svg: string; width: number; height: number } {
-  if (!nodes.length) throw new Error("Il diagramma è vuoto");
+export function sceneToSvg(rawNodes: HubNode[], edges: HubEdge[], title?: string): { svg: string; width: number; height: number } {
+  if (!rawNodes.length) throw new Error("Il diagramma è vuoto");
+  const nodes = absolutize(rawNodes);
   const pad = 32;
   let minX = Infinity;
   let minY = Infinity;
@@ -192,15 +203,23 @@ export function sceneToSvg(nodes: HubNode[], edges: HubEdge[], title?: string): 
     maxX = Math.max(maxX, n.position.x + w);
     maxY = Math.max(maxY, n.position.y + h);
   }
+  for (const e of edges)
+    for (const p of e.data?.points ?? []) {
+      minX = Math.min(minX, p.x);
+      minY = Math.min(minY, p.y);
+      maxX = Math.max(maxX, p.x);
+      maxY = Math.max(maxY, p.y);
+    }
   const width = Math.ceil(maxX - minX + pad * 2);
   const height = Math.ceil(maxY - minY + pad * 2);
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const markers = new Set<string>();
   const zones = nodes.filter((n) => n.type === "zone");
-  const others = nodes.filter((n) => n.type !== "zone");
+  const boxes = nodes.filter((n) => n.type === "chassis" || n.type === "vdom");
+  const others = nodes.filter((n) => n.type !== "zone" && n.type !== "chassis" && n.type !== "vdom");
   const drawn = edges.map((e) => edgeSvg(e, byId, markers));
-  // ordine: zone, cavi, dispositivi, etichette dei cavi (sempre sopra a tutto)
-  const body = zones.map(nodeSvg).join("") + drawn.map((d) => d.path).join("") + others.map(nodeSvg).join("") + drawn.map((d) => d.label).join("");
+  // ordine: zone, firewall con VDOM, cavi, dispositivi, etichette dei cavi (sempre sopra a tutto)
+  const body = zones.map(nodeSvg).join("") + boxes.map(nodeSvg).join("") + drawn.map((d) => d.path).join("") + others.map(nodeSvg).join("") + drawn.map((d) => d.label).join("");
   const defs = [...markers]
     .map((c) => `<marker id="arrow-${c.replace("#", "")}" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="${c}"/></marker>`)
     .join("");

@@ -123,7 +123,7 @@ export async function sceneToVsdx(scene: OScene, svgToPng: (svg: string, w: numb
         cellV("LineWeight", (s.lineWidth ?? 1) * 0.75 / 72, ' U="PT"') +
         (rounding ? cellV("Rounding", rounding) : "") +
         cellV("VerticalAlign", s.valign === "top" ? 0 : 1) +
-        cellV("LeftMargin", s.align === "left" ? 8 / PX : 0, ' U="PT"') +
+        cellV("LeftMargin", s.align === "left" ? (8 + (s.indent ?? 0)) / PX : 0, ' U="PT"') +
         cellV("RightMargin", s.align === "left" ? 8 / PX : 0, ' U="PT"') +
         cellV("TopMargin", s.valign === "top" ? 6 / PX : 0, ' U="PT"') +
         cellV("BottomMargin", 0, ' U="PT"') +

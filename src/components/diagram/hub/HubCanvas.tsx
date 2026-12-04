@@ -13,6 +13,7 @@ import {
   useReactFlow,
   type Connection,
   type EdgeChangeset,
+  type FinalConnectionState,
   type NodeChangeset,
 } from "@xyflow/react";
 import clsx from "clsx";
@@ -35,7 +36,7 @@ import {
   StickyNote,
   type LucideIcon,
   Trash2,
-  Undo2, Link2 } from "lucide-react";
+  Undo2, Link2, Boxes, SquareDashed, Spline, RotateCcw, Plus as PlusIcon, Eraser } from "lucide-react";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { newId } from "../../../core/ids";
 import { Input, Select, Textarea } from "../../ui";
@@ -44,7 +45,8 @@ import { sceneToSvg, svgToPng } from "./exportSvg";
 import { buildOfficeScene } from "./officeModel";
 import { COLORS, DEVICES, GROUPS, ICON_CHOICES, SHAPES, VENDORS, ZONES, type DeviceDef, type Vendor } from "./catalog";
 import { CustomDeviceDialog, importIcons } from "./CustomDevices";
-import { deviceColor, edgeTypes, nodeTypes, type HubEdge, type HubEdgeData, type HubNode } from "./nodes";
+import { deviceColor, EditorCtx, edgeTypes, nodeTypes, type HubEdge, type HubEdgeData, type HubNode, type LinkType } from "./nodes";
+import { nodeSize } from "./geometry";
 import type { CustomDeviceDef } from "../../../core/types";
 import { list, useHub } from "../../../store/hub";
 import { useUi } from "../../../store/ui";
@@ -54,7 +56,7 @@ import { nodeDataFor } from "./inventory";
 import { DEFAULT_EDGE, EMPTY_HUB, styledEdge, type HubScene } from "./templates";
 
 const MIME = "application/x-hub-node";
-type Template = { type: HubNode["type"]; data: Record<string, unknown>; w?: number; h?: number };
+type Template = { type: HubNode["type"] | "compound"; data: Record<string, unknown>; w?: number; h?: number };
 type Snapshot = { nodes: HubNode[]; edges: HubEdge[] };
 
 const clean = (nodes: HubNode[]): HubNode[] =>
@@ -72,6 +74,34 @@ const cleanEdges = (edges: HubEdge[]): HubEdge[] =>
     void _s;
     return rest as HubEdge;
   });
+
+const VDOM_COLORS = ["#64748b", "#3b82f6", "#f97316", "#10b981", "#8b5cf6", "#ec4899"];
+
+/** React Flow vuole i contenitori prima dei loro figli. */
+function parentsFirst(ns: HubNode[]): HubNode[] {
+  const ids = new Set(ns.map((n) => n.id));
+  const out: HubNode[] = [];
+  const done = new Set<string>();
+  const visit = (n: HubNode, depth = 0) => {
+    if (done.has(n.id)) return;
+    if (n.parentId && ids.has(n.parentId) && !done.has(n.parentId) && depth < 8) visit(ns.find((x) => x.id === n.parentId)!, depth + 1);
+    done.add(n.id);
+    out.push(n);
+  };
+  ns.forEach((n) => visit(n));
+  return out;
+}
+
+/** Insieme degli id più tutti i nodi contenuti (VDOM dentro i firewall). */
+function withChildren(ids: Set<string>, nodes: HubNode[]): Set<string> {
+  const out = new Set(ids);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const n of nodes) if (n.parentId && out.has(n.parentId) && !out.has(n.id)) (out.add(n.id), (grew = true));
+  }
+  return out;
+}
 
 // ------------------------------------------------------------------ tavolozza
 
@@ -177,6 +207,33 @@ function Palette({ onAdd, projectId }: { onAdd: AddFn; projectId?: string }) {
       .sort((a, b) => Number(!!b.projectId && scope.includes(b.projectId)) - Number(!!a.projectId && scope.includes(a.projectId)) || a.name.localeCompare(b.name, "it", { numeric: true }));
   }, [devicesMap, projects, projectId, needle]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const showTools = needle ? match("firewall vdom virtual domain flusso freccia flow percorso punto libero") : tab === "generic" || tab === "fortinet" || tab === "shapes";
+  const tools = showTools ? (
+    <section className="mb-1" aria-label="Strumenti di rete">
+      <SectionLabel>Strumenti di rete</SectionLabel>
+      <div className="grid grid-cols-3 gap-0.5">
+        <PaletteItem onAdd={onAdd} title={tab === "fortinet" ? "FortiGate con VDOM" : "Firewall con VDOM"} tpl={{ type: "compound", data: { build: "vdom", vendor: tab === "fortinet" ? "fortinet" : "generic" } }}>
+          <span className="relative flex h-9 w-9 items-center justify-center rounded-xl border border-red-300 bg-red-50 text-red-600 dark:bg-red-950/40">
+            <Boxes size={17} />
+          </span>
+          {tab === "fortinet" ? "FortiGate VDOM" : "Firewall VDOM"}
+        </PaletteItem>
+        <PaletteItem onAdd={onAdd} title="Contesto virtuale (VDOM / VRF / context) da mettere dentro un firewall" tpl={{ type: "compound", data: { build: "vdom-only" } }}>
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-indigo-300 bg-indigo-50 text-indigo-600 dark:bg-indigo-950/40">
+            <SquareDashed size={17} />
+          </span>
+          VDOM
+        </PaletteItem>
+        <PaletteItem onAdd={onAdd} title="Freccia di flusso libera: trascina le estremità dove vuoi e aggiungi punti intermedi" tpl={{ type: "compound", data: { build: "flow" } }}>
+          <span className="flex h-9 w-9 items-center justify-center rounded-xl border border-emerald-300 bg-emerald-50 text-emerald-600 dark:bg-emerald-950/40">
+            <Spline size={17} />
+          </span>
+          Flusso
+        </PaletteItem>
+      </div>
+    </section>
+  ) : null;
+
   const vendorBlocks = (Object.keys(VENDORS) as Vendor[])
     .filter(showVendor)
     .map((v) => {
@@ -230,6 +287,7 @@ function Palette({ onAdd, projectId }: { onAdd: AddFn; projectId?: string }) {
         </div>
       )}
       <div className="flex-1 overflow-y-auto px-2 pb-4">
+        {tools}
         {vendorBlocks}
         {showInventory && (inventory.length > 0 || !needle) && (
           <section className="mb-1" aria-label="Dispositivi dell'inventario">
@@ -433,8 +491,23 @@ interface Api {
   duplicate(): void;
   align(mode: "left" | "hcenter" | "right" | "top" | "vcenter" | "bottom"): void;
   order(id: string, front: boolean): void;
+  addVdom(chassisId: string): void;
+  clearPoints(edgeId: string): void;
+  distribute(axis: "h" | "v"): void;
   labelRef: React.RefObject<HTMLTextAreaElement | null>;
 }
+
+/** Tipi di collegamento: stile pronto per i casi più comuni negli schemi di rete. */
+const LINK_TYPES: { id: LinkType; label: string; data: Partial<HubEdgeData> }[] = [
+  { id: "ethernet", label: "Ethernet", data: { color: "#64748b", width: 1.75, dashed: false, animated: false } },
+  { id: "fiber", label: "Fibra", data: { color: "#f97316", width: 2.25, dashed: false, animated: false } },
+  { id: "trunk", label: "Trunk / LAG", data: { color: "#334155", width: 4, dashed: false, animated: false } },
+  { id: "vpn", label: "VPN / tunnel", data: { color: "#8b5cf6", width: 2, dashed: true, animated: false } },
+  { id: "wireless", label: "Wireless", data: { color: "#0ea5e9", width: 1.75, dashed: true, animated: false } },
+  { id: "ha", label: "HA / heartbeat", data: { color: "#14b8a6", width: 1.75, dashed: true, animated: false } },
+  { id: "vlink", label: "Inter-VDOM", data: { color: "#8b5cf6", width: 1.75, dashed: true, animated: false } },
+  { id: "flow", label: "Flusso di traffico", data: { color: "#10b981", width: 2.5, dashed: false, animated: true, arrow: "end" } },
+];
 
 /** Collega il nodo a un dispositivo dell'inventario (o lo scollega). */
 function InventoryLink({ api, nodeId, deviceId }: { api: Api; nodeId: string; deviceId?: string }) {
@@ -469,7 +542,7 @@ function InventoryLink({ api, nodeId, deviceId }: { api: Api; nodeId: string; de
   if (!all.length) return null;
   return (
     <Prop label="Collega all'inventario">
-      <Select value="" aria-label="Collega a un dispositivo dell'inventario" onChange={(e) => e.target.value && devicesMap[e.target.value] && api.updateNodeData(nodeId, { ...nodeDataFor(devicesMap[e.target.value]), color: undefined, image: undefined, icon: undefined })}>
+      <Select value="" aria-label="Collega a un dispositivo dell'inventario" onChange={(e) => e.target.value && devicesMap[e.target.value] && api.updateNodeData(nodeId, { ...nodeDataFor(devicesMap[e.target.value]), color: undefined, image: undefined, icon: undefined, labelCustom: false, subCustom: false })}>
         <option value="">Scegli un dispositivo…</option>
         {all.map((d) => (
           <option key={d.id} value={d.id}>
@@ -478,6 +551,14 @@ function InventoryLink({ api, nodeId, deviceId }: { api: Api; nodeId: string; de
         ))}
       </Select>
     </Prop>
+  );
+}
+
+function RestoreBtn({ onClick }: { onClick: () => void }) {
+  return (
+    <button type="button" onClick={onClick} title="Torna al valore dell'inventario" className="mt-1 flex items-center gap-1 text-[11.5px] font-medium text-accent hover:underline">
+      <RotateCcw size={11} /> Usa il valore dell'inventario
+    </button>
   );
 }
 
@@ -491,16 +572,51 @@ function Properties({ api }: { api: Api }) {
     <aside className="flex w-[250px] shrink-0 flex-col gap-4 overflow-y-auto border-l border-line bg-panel p-4">
       {node && (
         <>
-          <div className="text-[13px] font-semibold">{node.type === "device" ? "Dispositivo" : node.type === "zone" ? "Zona" : node.type === "note" ? "Nota" : "Forma"}</div>
-          {node.type === "device" && <InventoryLink api={api} nodeId={node.id} deviceId={node.data.deviceId} />}
-          <Prop label="Etichetta">
-            <Textarea ref={api.labelRef} rows={2} readOnly={node.type === "device" && !!node.data.deviceId} title={node.type === "device" && node.data.deviceId ? "Viene dall'inventario: modificalo lì" : undefined} value={String(node.data.label ?? "")} onChange={(e) => api.updateNodeData(node.id, { label: e.target.value })} className="text-[13px] read-only:bg-panel-2 read-only:text-muted" />
-          </Prop>
-          {node.type === "device" && (
+          <div className="text-[13px] font-semibold">{node.type === "device" ? "Dispositivo" : node.type === "zone" ? "Zona" : node.type === "note" ? "Nota" : node.type === "chassis" ? "Firewall con VDOM" : node.type === "vdom" ? "VDOM" : node.type === "point" ? "Estremità libera" : "Forma"}</div>
+          {node.type === "point" && <p className="text-[12px] leading-snug text-muted">Trascinala dove vuoi, oppure trascina da qui un nuovo collegamento. Sparisce quando elimini il collegamento.</p>}
+          {(node.type === "device" || node.type === "chassis") && <InventoryLink api={api} nodeId={node.id} deviceId={node.data.deviceId} />}
+          {node.type !== "point" && (
+            <Prop label={node.type === "vdom" ? "Nome del VDOM" : "Etichetta"}>
+              <Textarea
+                ref={api.labelRef}
+                rows={2}
+                value={String((node.data as { label?: string }).label ?? "")}
+                onChange={(e) => api.updateNodeData(node.id, { label: e.target.value, ...((node.type === "device" || node.type === "chassis") && node.data.deviceId ? { labelCustom: true } : {}) })}
+                className="text-[13px]"
+              />
+              {(node.type === "device" || node.type === "chassis") && node.data.deviceId && node.data.labelCustom && <RestoreBtn onClick={() => api.updateNodeData(node.id, { labelCustom: false })} />}
+            </Prop>
+          )}
+          {(node.type === "device" || node.type === "chassis" || node.type === "vdom") && (
+            <Prop label={node.type === "vdom" ? "Dettagli (interfacce, reti, policy…)" : "Dettagli (IP, modello, VLAN…)"}>
+              <Textarea
+                rows={node.type === "vdom" ? 3 : 2}
+                value={node.data.sub ?? ""}
+                onChange={(e) => api.updateNodeData(node.id, { sub: e.target.value || undefined, ...(node.type !== "vdom" && node.data.deviceId ? { subCustom: true } : {}) })}
+                className="font-mono text-[12px]"
+                placeholder={node.type === "vdom" ? "es. port3 · 10.20.0.1/24" : "es. 10.0.0.1"}
+              />
+              {node.type !== "vdom" && node.data.deviceId && node.data.subCustom && <RestoreBtn onClick={() => api.updateNodeData(node.id, { subCustom: false })} />}
+            </Prop>
+          )}
+          {node.type === "chassis" && (
             <>
-              <Prop label="Dettagli (IP, modello, VLAN…)">
-                <Textarea rows={2} readOnly={!!node.data.deviceId} value={node.data.sub ?? ""} onChange={(e) => api.updateNodeData(node.id, { sub: e.target.value || undefined })} className="font-mono text-[12px] read-only:bg-panel-2 read-only:text-muted" placeholder="es. 10.0.0.1" />
+              <Prop label="Nome dei contesti">
+                <Input value={node.data.vdomLabel ?? "VDOM"} onChange={(e) => api.updateNodeData(node.id, { vdomLabel: e.target.value })} placeholder="VDOM, VRF, context…" />
               </Prop>
+              <button type="button" onClick={() => api.addVdom(node.id)} className="flex h-8 items-center justify-center gap-1.5 rounded-lg border border-dashed border-accent/50 text-[12.5px] font-semibold text-accent hover:bg-accent-soft">
+                <PlusIcon size={14} /> Aggiungi {node.data.vdomLabel ?? "VDOM"}
+              </button>
+              <p className="-mt-2 text-[11.5px] leading-snug text-faint">I {node.data.vdomLabel ?? "VDOM"} si spostano con il firewall. Collegali tra loro per i link inter-VDOM e verso l'esterno per i flussi.</p>
+            </>
+          )}
+          {node.type === "vdom" && node.parentId && (
+            <button type="button" onClick={() => api.addVdom(node.parentId!)} className="flex h-8 items-center justify-center gap-1.5 rounded-lg border border-dashed border-accent/50 text-[12.5px] font-semibold text-accent hover:bg-accent-soft">
+              <PlusIcon size={14} /> Aggiungi un altro VDOM
+            </button>
+          )}
+          {(node.type === "device" || node.type === "chassis") && (
+            <>
               {node.data.kind !== "custom" && (
                 <Prop label="Tipo">
                   <Select value={node.data.kind} onChange={(e) => api.updateNodeData(node.id, { kind: e.target.value, color: undefined, image: undefined, icon: undefined })}>
@@ -531,9 +647,9 @@ function Properties({ api }: { api: Api }) {
               </Select>
             </Prop>
           )}
-          {node.type !== "note" && (
+          {node.type !== "note" && node.type !== "point" && (
             <Prop label="Colore">
-              <Swatches value={node.type === "device" ? deviceColor(node.data) : (node.data as { color?: string }).color} onChange={(color) => api.updateNodeData(node.id, { color })} />
+              <Swatches value={node.type === "device" || node.type === "chassis" ? deviceColor(node.data) : (node.data as { color?: string }).color} onChange={(color) => api.updateNodeData(node.id, { color })} />
             </Prop>
           )}
           <div className="flex gap-1.5">
@@ -555,9 +671,43 @@ function Properties({ api }: { api: Api }) {
       {edge && (
         <>
           <div className="text-[13px] font-semibold">Collegamento</div>
+          <Prop label="Tipo">
+            <Select aria-label="Tipo di collegamento" value={edge.data?.linkType ?? "custom"} onChange={(e) => { const t = LINK_TYPES.find((x) => x.id === e.target.value); if (t) api.updateEdgeData(edge.id, { ...t.data, linkType: t.id }); }}>
+              <option value="custom" disabled>Personalizzato</option>
+              {LINK_TYPES.map((t) => (
+                <option key={t.id} value={t.id}>
+                  {t.label}
+                </option>
+              ))}
+            </Select>
+          </Prop>
           <Prop label="Etichetta">
             <Textarea ref={api.labelRef} rows={1} value={edge.data?.label ?? ""} onChange={(e) => api.updateEdgeData(edge.id, { label: e.target.value || undefined })} placeholder="es. VLAN 10, HTTPS 443" className="text-[13px]" />
           </Prop>
+          <Prop label="Porte alle estremità">
+            <div className="grid grid-cols-2 gap-1.5">
+              <Input aria-label="Porta di partenza" value={edge.data?.sourceLabel ?? ""} onChange={(e) => api.updateEdgeData(edge.id, { sourceLabel: e.target.value || undefined })} placeholder="da: port1" className="h-8 font-mono text-[12px]" />
+              <Input aria-label="Porta di arrivo" value={edge.data?.targetLabel ?? ""} onChange={(e) => api.updateEdgeData(edge.id, { targetLabel: e.target.value || undefined })} placeholder="a: Gi1/0/1" className="h-8 font-mono text-[12px]" />
+            </div>
+          </Prop>
+          <Prop label="Aggancio">
+            <div className="grid grid-cols-2 overflow-hidden rounded-md border border-line text-[11.5px]">
+              <button type="button" onClick={() => api.updateEdgeData(edge.id, { floating: true })} className={clsx("py-1.5", edge.data?.floating ? "bg-accent text-white" : "hover:bg-hover")}>
+                Al bordo
+              </button>
+              <button type="button" onClick={() => api.updateEdgeData(edge.id, { floating: false })} className={clsx("py-1.5", !edge.data?.floating ? "bg-accent text-white" : "hover:bg-hover")}>
+                Punti fissi
+              </button>
+            </div>
+          </Prop>
+          <div className="-mt-2 rounded-lg bg-panel-2 px-2.5 py-2 text-[11.5px] leading-snug text-muted">
+            Trascina i <b className="text-text">+</b> sulla linea per aggiungere punti intermedi e disegnare il percorso del flusso; doppio clic su un punto per toglierlo.
+            {(edge.data?.points?.length ?? 0) > 0 && (
+              <button type="button" onClick={() => api.clearPoints(edge.id)} className="mt-1.5 flex items-center gap-1 font-semibold text-accent hover:underline">
+                <Eraser size={12} /> Togli i {edge.data!.points!.length} punti intermedi
+              </button>
+            )}
+          </div>
           <Prop label="Percorso">
             <div className="grid grid-cols-4 overflow-hidden rounded-md border border-line text-[11.5px]">
               {(
@@ -637,6 +787,18 @@ function Properties({ api }: { api: Api }) {
               </div>
             </Prop>
           )}
+          {selNodes.length > 2 && (
+            <Prop label="Distribuisci">
+              <div className="grid grid-cols-2 gap-1">
+                <button type="button" onClick={() => api.distribute("h")} className="h-8 rounded-md border border-line text-[12px] hover:bg-hover">
+                  ↔ In orizzontale
+                </button>
+                <button type="button" onClick={() => api.distribute("v")} className="h-8 rounded-md border border-line text-[12px] hover:bg-hover">
+                  ↕ In verticale
+                </button>
+              </div>
+            </Prop>
+          )}
           <div className="flex gap-1.5">
             <IconBtn title="Duplica (Ctrl+D)" onClick={api.duplicate}>
               <Copy size={15} />
@@ -680,14 +842,15 @@ const HubEditor = forwardRef<CanvasHandle, CanvasProps>(function HubEditor({ dia
     setNodes((ns) => {
       let changed = false;
       const next = ns.map((n) => {
-        if (n.type !== "device" || !n.data.deviceId) return n;
+        if ((n.type !== "device" && n.type !== "chassis") || !n.data.deviceId) return n;
         const d = devicesMap[n.data.deviceId];
         if (!d) return n;
         const want = nodeDataFor(d);
-        const kindOk = n.data.kind === "custom" || !!deviceDef(n.data.kind);
-        if (n.data.label === want.label && (n.data.sub ?? undefined) === want.sub && kindOk) return n;
+        const label = n.data.labelCustom ? n.data.label : want.label;
+        const sub = n.data.subCustom ? n.data.sub : want.sub;
+        if (n.data.label === label && (n.data.sub ?? undefined) === (sub ?? undefined)) return n;
         changed = true;
-        return { ...n, data: { ...n.data, label: want.label, sub: want.sub } } as HubNode;
+        return { ...n, data: { ...n.data, label, sub } } as HubNode;
       });
       return changed ? next : ns;
     });
@@ -705,7 +868,12 @@ const HubEditor = forwardRef<CanvasHandle, CanvasProps>(function HubEditor({ dia
     return () => clearTimeout(t);
   }, [nodes, edges]);
 
+  const lastRecord = useRef(0);
   const record = useCallback(() => {
+    // più modifiche nello stesso istante (es. elimina nodi + collegamenti) = un solo passo di «annulla»
+    const now = Date.now();
+    if (now - lastRecord.current < 60) return;
+    lastRecord.current = now;
     past.current.push({ nodes: clean(state.current.nodes), edges: cleanEdges(state.current.edges) });
     if (past.current.length > 100) past.current.shift();
     future.current = [];
@@ -747,9 +915,50 @@ const HubEditor = forwardRef<CanvasHandle, CanvasProps>(function HubEditor({ dia
     },
     remove: () => {
       record();
-      const ids = new Set(state.current.nodes.filter((n) => n.selected).map((n) => n.id));
-      setNodes((ns) => ns.filter((n) => !n.selected));
+      const ids = withChildren(new Set(state.current.nodes.filter((n) => n.selected).map((n) => n.id)), state.current.nodes);
+      setNodes((ns) => ns.filter((n) => !ids.has(n.id)));
       setEdges((es) => es.filter((e) => !e.selected && !ids.has(e.source) && !ids.has(e.target)));
+    },
+    addVdom: (chassisId) => {
+      record();
+      setNodes((ns) => {
+        const ch = ns.find((n) => n.id === chassisId);
+        if (!ch) return ns;
+        const kids = ns.filter((n) => n.parentId === chassisId);
+        const { w: cw, h: ch_h } = nodeSize(ch);
+        const vw = 190;
+        const vh = 120;
+        // prossimo posto libero in riga, poi a capo
+        const cols = Math.max(1, Math.floor((cw - 20) / (vw + 20)));
+        const i = kids.length;
+        const x = 20 + (i % cols) * (vw + 20);
+        const y = 66 + Math.floor(i / cols) * (vh + 20);
+        const grown = { ...ch, width: Math.max(cw, x + vw + 20), height: Math.max(ch_h, y + vh + 20) } as HubNode;
+        const v = { id: newId(), type: "vdom", parentId: chassisId, extent: "parent", position: { x, y }, width: vw, height: vh, data: { label: `VDOM-${i + 1}`, color: VDOM_COLORS[i % VDOM_COLORS.length] }, selected: true } as HubNode;
+        return [...ns.map((n) => (n.id === chassisId ? { ...grown, selected: false } : { ...n, selected: false })), v];
+      });
+    },
+    distribute: (axis) => {
+      record();
+      const sel = state.current.nodes.filter((n) => n.selected && !n.parentId);
+      if (sel.length < 3) return;
+      const key = (n: HubNode) => (axis === "h" ? n.position.x + nodeSize(n).w / 2 : n.position.y + nodeSize(n).h / 2);
+      const sorted = [...sel].sort((a, b) => key(a) - key(b));
+      const first = key(sorted[0]);
+      const step = (key(sorted[sorted.length - 1]) - first) / (sorted.length - 1);
+      const want = new Map(sorted.map((n, i) => [n.id, first + step * i]));
+      setNodes((ns) =>
+        ns.map((n) => {
+          const c = want.get(n.id);
+          if (c === undefined) return n;
+          const { w, h } = nodeSize(n);
+          return { ...n, position: axis === "h" ? { x: Math.round(c - w / 2), y: n.position.y } : { x: n.position.x, y: Math.round(c - h / 2) } };
+        }),
+      );
+    },
+    clearPoints: (id) => {
+      record();
+      setEdges((es) => es.map((e) => (e.id === id ? styledEdge({ ...e, data: { ...DEFAULT_EDGE, ...e.data, points: undefined } }) : e)));
     },
     duplicate: () => paste(true),
     align: (mode) => {
@@ -782,14 +991,14 @@ const HubEditor = forwardRef<CanvasHandle, CanvasProps>(function HubEditor({ dia
         if (!n) return ns;
         const rest = ns.filter((x) => x.id !== id);
         const z = n.type === "zone" ? (front ? 0 : -1) : front ? 2 : 1;
-        return front ? [...rest, { ...n, zIndex: z }] : [{ ...n, zIndex: z }, ...rest];
+        return parentsFirst(front ? [...rest, { ...n, zIndex: z }] : [{ ...n, zIndex: z }, ...rest]);
       });
     },
   };
 
   const copy = () => {
-    const sel = state.current.nodes.filter((n) => n.selected);
-    const ids = new Set(sel.map((n) => n.id));
+    const ids = withChildren(new Set(state.current.nodes.filter((n) => n.selected).map((n) => n.id)), state.current.nodes);
+    const sel = state.current.nodes.filter((n) => ids.has(n.id));
     clipboard.current = { nodes: clean(sel), edges: cleanEdges(state.current.edges.filter((e) => ids.has(e.source) && ids.has(e.target))) };
   };
   const paste = (duplicate = false) => {
@@ -801,7 +1010,10 @@ const HubEditor = forwardRef<CanvasHandle, CanvasProps>(function HubEditor({ dia
     const newNodes = clip.nodes.map((n) => {
       const id = newId();
       map.set(n.id, id);
-      return { ...n, id, selected: true, position: { x: n.position.x + 40, y: n.position.y + 40 } } as HubNode;
+      return n;
+    }).map((n) => {
+      const inner = n.parentId && map.has(n.parentId);
+      return { ...n, id: map.get(n.id)!, parentId: inner ? map.get(n.parentId!) : n.parentId, selected: !inner, position: inner ? n.position : { x: n.position.x + 40, y: n.position.y + 40 } } as HubNode;
     });
     const newEdges = clip.edges.map((e) => ({ ...e, id: newId(), source: map.get(e.source)!, target: map.get(e.target)!, selected: false }));
     clipboard.current = { nodes: clean(newNodes), edges: newEdges };
@@ -812,8 +1024,15 @@ const HubEditor = forwardRef<CanvasHandle, CanvasProps>(function HubEditor({ dia
   const onNodesChange = useCallback(
     (changes: NodeChangeset<HubNode>) => {
       const list = changes.toArray();
-      if (list.some((c) => c.type === "remove")) record();
-      setNodes((ns) => changes.applyTo(ns));
+      const removed = list.filter((c) => c.type === "remove").map((c) => (c as { id: string }).id);
+      if (removed.length) record();
+      setNodes((ns) => {
+        const next = changes.applyTo(ns);
+        if (!removed.length) return next;
+        // eliminando un firewall spariscono anche i suoi VDOM
+        const gone = withChildren(new Set(removed), ns);
+        return next.filter((n) => !gone.has(n.id));
+      });
     },
     [record],
   );
@@ -827,12 +1046,40 @@ const HubEditor = forwardRef<CanvasHandle, CanvasProps>(function HubEditor({ dia
   const onConnect = useCallback(
     (c: Connection) => {
       record();
-      setEdges((es) => addEdge(styledEdge({ ...c, id: newId(), type: "hub", data: { ...DEFAULT_EDGE } } as HubEdge), es));
+      // collegamento «libero»: si aggancia al bordo più vicino e segue gli spostamenti
+      setEdges((es) => addEdge(styledEdge({ ...c, id: newId(), type: "hub", data: { ...DEFAULT_EDGE, floating: true } } as HubEdge), es));
     },
     [record],
   );
+  /** Rilasciato fuori da un punto di aggancio: sul corpo di un oggetto lo collega lì, sul foglio crea un'estremità libera. */
+  const onConnectEnd = useCallback(
+    (ev: MouseEvent | TouchEvent, st: FinalConnectionState) => {
+      if (st.isValid === true || !st.fromNode) return;
+      const pt = "changedTouches" in ev ? ev.changedTouches[0] : ev;
+      const el = document.elementFromPoint(pt.clientX, pt.clientY)?.closest(".react-flow__node") as HTMLElement | null;
+      const targetId = el?.dataset.id;
+      const from = st.fromNode.id;
+      if (targetId && targetId === from) return;
+      record();
+      if (targetId) {
+        setEdges((es) => addEdge(styledEdge({ id: newId(), source: from, sourceHandle: st.fromHandle?.id ?? null, target: targetId, targetHandle: null, type: "hub", data: { ...DEFAULT_EDGE, floating: true } } as HubEdge), es));
+        return;
+      }
+      const p = rf.screenToFlowPosition({ x: pt.clientX, y: pt.clientY });
+      const point = { id: newId(), type: "point", position: { x: p.x - 6, y: p.y - 6 }, data: {} } as HubNode;
+      setNodes((ns) => [...ns, point]);
+      setEdges((es) => [...es, styledEdge({ id: newId(), source: from, sourceHandle: st.fromHandle?.id ?? null, target: point.id, targetHandle: "c", type: "hub", data: { ...DEFAULT_EDGE, floating: true, arrow: "end" } } as HubEdge)]);
+    },
+    [record, rf],
+  );
+  // le estremità libere senza più collegamenti spariscono
+  useEffect(() => {
+    const used = new Set(edges.flatMap((e) => [e.source, e.target]));
+    if (nodes.some((n) => n.type === "point" && !used.has(n.id))) setNodes((ns) => ns.filter((n) => n.type !== "point" || used.has(n.id)));
+  }, [edges]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const addTemplate = (tpl: Template, at?: { x: number; y: number }) => {
+    if (tpl.type === "compound") return addCompound(String(tpl.data.build), tpl.data, at);
     let p = at;
     if (!p) {
       // clic sulla tavolozza: al centro della parte visibile, sfalsato se ripetuto
@@ -849,6 +1096,43 @@ const HubEditor = forwardRef<CanvasHandle, CanvasProps>(function HubEditor({ dia
     setNodes((ns) => [...ns.map((n) => ({ ...n, selected: false })), node]);
     wrapper.current?.focus({ preventScroll: true });
   };
+  /** Oggetti composti: firewall con VDOM, VDOM singolo, freccia di flusso. */
+  const addCompound = (build: string, data: Record<string, unknown>, at?: { x: number; y: number }) => {
+    let c = at;
+    if (!c) {
+      const r = wrapper.current!.getBoundingClientRect();
+      c = rf.screenToFlowPosition({ x: r.left + r.width / 2, y: r.top + r.height / 2 });
+    }
+    const snapv = (v: number) => Math.round(v / 10) * 10;
+    record();
+    if (build === "flow") {
+      const a = { id: newId(), type: "point", position: { x: snapv(c.x - 120), y: snapv(c.y) }, data: {} } as HubNode;
+      const b = { id: newId(), type: "point", position: { x: snapv(c.x + 120), y: snapv(c.y) }, data: {} } as HubNode;
+      setNodes((ns) => [...ns.map((n) => ({ ...n, selected: false })), a, b]);
+      setEdges((es) => [...es.map((e) => ({ ...e, selected: false })), styledEdge({ id: newId(), source: a.id, sourceHandle: "c", target: b.id, targetHandle: "c", type: "hub", selected: true, data: { ...DEFAULT_EDGE, floating: true, arrow: "end", animated: true, color: "#10b981", width: 2.5, linkType: "flow", label: "Flusso" } } as HubEdge)]);
+      return;
+    }
+    if (build === "vdom-only") {
+      // dentro il firewall selezionato, se c'è
+      const ch = state.current.nodes.find((n) => n.selected && n.type === "chassis") ?? state.current.nodes.find((n) => n.selected && n.type === "vdom" && n.parentId);
+      const chassisId = ch?.type === "chassis" ? ch.id : ch?.parentId;
+      if (chassisId) return api.addVdom(chassisId);
+      const v = { id: newId(), type: "vdom", position: { x: snapv(c.x - 95), y: snapv(c.y - 60) }, width: 190, height: 120, data: { label: "VDOM", color: "#6366f1" }, selected: true } as HubNode;
+      setNodes((ns) => [...ns.map((n) => ({ ...n, selected: false })), v]);
+      return;
+    }
+    // firewall con tre VDOM e i collegamenti inter-VDOM
+    const fortinet = data.vendor === "fortinet";
+    const W = 660;
+    const H = 230;
+    const ch = { id: newId(), type: "chassis", position: { x: snapv(c.x - W / 2), y: snapv(c.y - H / 2) }, width: W, height: H, zIndex: 0, selected: true, data: { kind: fortinet ? "fortigate" : "firewall", label: fortinet ? "FortiGate" : "Firewall", sub: "", vdomLabel: fortinet ? "VDOM" : "Contesti" } } as HubNode;
+    const mk = (i: number, label: string, sub: string) => ({ id: newId(), type: "vdom", parentId: ch.id, extent: "parent", position: { x: 20 + i * 210, y: 70 }, width: 190, height: 130, data: { label, sub, color: VDOM_COLORS[i] } }) as HubNode;
+    const vs = [mk(0, "root", "management"), mk(1, fortinet ? "VDOM-INT" : "Interno", "LAN · DMZ"), mk(2, fortinet ? "VDOM-EXT" : "Esterno", "WAN · VPN")];
+    const link = (a: HubNode, b: HubNode, label: string) => styledEdge({ id: newId(), source: a.id, sourceHandle: "r", target: b.id, targetHandle: "l", type: "hub", data: { ...DEFAULT_EDGE, floating: true, path: "straight", color: "#8b5cf6", dashed: true, linkType: "vlink", label } } as HubEdge);
+    setNodes((ns) => [...ns.map((n) => ({ ...n, selected: false })), ch, ...vs]);
+    setEdges((es) => [...es, link(vs[1], vs[2], fortinet ? "npu0_vlink" : "inter-VDOM")]);
+  };
+
   const onDrop = (e: DragEvent) => {
     const raw = e.dataTransfer.getData(MIME);
     if (!raw) return;
@@ -877,24 +1161,43 @@ const HubEditor = forwardRef<CanvasHandle, CanvasProps>(function HubEditor({ dia
     }),
   }));
 
+  // scorciatoie anche quando il focus è sul corpo della pagina (es. dopo aver eliminato un oggetto)
+  const keys = useRef<(e: KeyboardEvent) => void>(() => {});
+  keys.current = (e: KeyboardEvent) => {
+    const t = e.target as HTMLElement;
+    if (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable) return;
+    if (t !== document.body && !wrapper.current?.parentElement?.contains(t)) return;
+    if (document.querySelector("[role=dialog][aria-modal=true]")) return;
+    const k = e.key.toLowerCase();
+    if (e.ctrlKey && k === "z" && !e.shiftKey) (e.preventDefault(), undo());
+    else if (e.ctrlKey && (k === "y" || (k === "z" && e.shiftKey))) (e.preventDefault(), redo());
+    else if (e.ctrlKey && k === "c") copy();
+    else if (e.ctrlKey && k === "v") (e.preventDefault(), paste());
+    else if (e.ctrlKey && k === "d") (e.preventDefault(), paste(true));
+    else if (e.ctrlKey && k === "a") {
+      e.preventDefault();
+      setNodes((ns) => ns.map((n) => ({ ...n, selected: true })));
+      setEdges((es) => es.map((x) => ({ ...x, selected: true })));
+    }
+  };
+  useEffect(() => {
+    const h = (e: KeyboardEvent) => keys.current(e);
+    window.addEventListener("keydown", h);
+    return () => window.removeEventListener("keydown", h);
+  }, []);
+
+  const edgeCtx = useMemo(
+    () => ({
+      record,
+      setEdgePoints: (id: string, points: { x: number; y: number }[] | undefined) => setEdges((es) => es.map((e) => (e.id === id ? styledEdge({ ...e, data: { ...DEFAULT_EDGE, ...e.data, points } }) : e))),
+    }),
+    [record],
+  );
+
   return (
+    <EditorCtx.Provider value={edgeCtx}>
     <div
       className="flex min-h-0 flex-1"
-      onKeyDown={(e) => {
-        const t = e.target as HTMLElement;
-        if (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable) return;
-        const k = e.key.toLowerCase();
-        if (e.ctrlKey && k === "z" && !e.shiftKey) (e.preventDefault(), undo());
-        else if (e.ctrlKey && (k === "y" || (k === "z" && e.shiftKey))) (e.preventDefault(), redo());
-        else if (e.ctrlKey && k === "c") copy();
-        else if (e.ctrlKey && k === "v") (e.preventDefault(), paste());
-        else if (e.ctrlKey && k === "d") (e.preventDefault(), paste(true));
-        else if (e.ctrlKey && k === "a") {
-          e.preventDefault();
-          setNodes((ns) => ns.map((n) => ({ ...n, selected: true })));
-          setEdges((es) => es.map((x) => ({ ...x, selected: true })));
-        }
-      }}
     >
       <Palette onAdd={(tpl) => addTemplate(tpl)} projectId={diagram.projectId} />
       <div
@@ -920,6 +1223,8 @@ const HubEditor = forwardRef<CanvasHandle, CanvasProps>(function HubEditor({ dia
           onNodesChange={onNodesChange}
           onEdgesChange={onEdgesChange}
           onConnect={onConnect}
+          onConnectEnd={onConnectEnd}
+          connectionRadius={28}
           onInit={() => cb.current.onReady()}
           connectionMode={ConnectionMode.Loose}
           connectionLineStyle={{ stroke: "var(--accent)", strokeWidth: 1.75 }}
@@ -942,7 +1247,7 @@ const HubEditor = forwardRef<CanvasHandle, CanvasProps>(function HubEditor({ dia
               const h = node.measured?.height ?? node.height ?? 0;
               const inside = new Map<string, { x: number; y: number }>();
               for (const n of state.current.nodes) {
-                if (n.id === node.id || n.selected) continue;
+                if (n.id === node.id || n.selected || n.parentId) continue;
                 const cx = n.position.x + (n.measured?.width ?? n.width ?? 0) / 2;
                 const cy = n.position.y + (n.measured?.height ?? n.height ?? 0) / 2;
                 if (cx > node.position.x && cx < node.position.x + w && cy > node.position.y && cy < node.position.y + h) inside.set(n.id, { ...n.position });
@@ -990,6 +1295,7 @@ const HubEditor = forwardRef<CanvasHandle, CanvasProps>(function HubEditor({ dia
       </div>
       <Properties api={api} />
     </div>
+    </EditorCtx.Provider>
   );
 });
 

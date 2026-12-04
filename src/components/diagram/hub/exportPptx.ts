@@ -66,7 +66,7 @@ export async function sceneToPptx(scene: OScene): Promise<Blob> {
         color: col(s.textColor),
         align: s.align ?? "center",
         valign: s.valign ?? "middle",
-        margin: s.align === "left" ? [6 * k, 8 * k, 6 * k, 8 * k] : 0,
+        margin: s.align === "left" ? [6 * k * 0.75, 8 * k * 0.75, 6 * k * 0.75, (8 + (s.indent ?? 0)) * k * 0.75] : 0,
         charSpacing: s.letterSpacing,
         fit: "none",
         wrap: true,

@@ -710,3 +710,64 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
   opacity: 0.75;
   margin-left: 2px;
 }
+
+/* editor schemi: punti intermedi, porte, estremità libere */
+.hub-waypoint {
+  width: 12px;
+  height: 12px;
+  border-radius: 9999px;
+  background: var(--panel);
+  border: 2px solid var(--accent);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  cursor: grab;
+  pointer-events: all;
+}
+.hub-waypoint-add {
+  width: 14px;
+  height: 14px;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--accent) 16%, var(--panel));
+  border: 1.5px dashed var(--accent);
+  cursor: copy;
+  pointer-events: all;
+  opacity: 0.85;
+}
+.hub-waypoint-add::after {
+  content: "+";
+  position: absolute;
+  inset: -1px 0 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font: 700 11px/1 system-ui, sans-serif;
+  color: var(--accent);
+}
+.hub-waypoint-add:hover,
+.hub-waypoint:hover {
+  transform-origin: center;
+  filter: brightness(1.05);
+  opacity: 1;
+}
+.hub-port-label {
+  padding: 0 4px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+  font: 500 9.5px/15px ui-monospace, Consolas, monospace;
+  white-space: nowrap;
+  pointer-events: none;
+}
+.hub-point-handle.react-flow__handle {
+  width: 12px;
+  height: 12px;
+  left: 0;
+  top: 0;
+  transform: none;
+  opacity: 0;
+  border: 0;
+  pointer-events: none;
+}
+.hub-flow .react-flow__node-point {
+  cursor: grab;
+}

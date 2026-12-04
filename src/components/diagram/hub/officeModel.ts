@@ -2,10 +2,10 @@
  * Modello neutro del diagramma per PowerPoint e Visio: forme, testi, icone e linee con coordinate in pixel.
  * Stessa geometria dell'SVG esportato, così il risultato ha lo stesso aspetto ma ogni pezzo resta modificabile.
  */
-import { getBezierPath, getSmoothStepPath, getStraightPath, Position } from "@xyflow/react";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { deviceColor, deviceIcon, type HubEdge, type HubNode } from "./nodes";
+import { absolutize, alongPath, edgeRoute, nodeSize, pathToPoints as toPoints } from "./geometry";
+import { deviceColor, deviceIcon, type DeviceData, type HubEdge, type HubNode } from "./nodes";
 
 export type Geom = "rect" | "roundRect" | "ellipse" | "diamond" | "parallelogram" | "document" | "cylinder" | "pill";
 
@@ -34,6 +34,8 @@ export interface OShape {
   align?: "left" | "center";
   valign?: "top" | "middle";
   letterSpacing?: number;
+  /** rientro del testo a sinistra (px) */
+  indent?: number;
 }
 export interface OIcon {
   t: "icon";
@@ -92,54 +94,20 @@ export function tint(hex: string, pct: number): string {
 }
 const solid = (c: string | undefined, fallback: string) => (c && /^#[0-9a-f]{3,8}$/i.test(c) ? c : fallback);
 
-const size = (n: HubNode) => ({
-  w: n.measured?.width ?? n.width ?? (n.type === "device" ? 124 : 140),
-  h: n.measured?.height ?? n.height ?? (n.type === "device" ? 90 : 60),
-});
+const size = nodeSize;
 
-function handlePoint(n: HubNode, side: string | null | undefined): { x: number; y: number; pos: Position } {
-  const { w, h } = size(n);
-  let box = { x: n.position.x, y: n.position.y, w, h };
-  if (n.type === "device") {
-    if (side === "b" || !side) return { x: n.position.x + w / 2, y: n.position.y + h, pos: Position.Bottom };
-    box = { x: n.position.x + (w - 58) / 2, y: n.position.y, w: 58, h: 58 };
-  }
-  switch (side) {
-    case "t":
-      return { x: box.x + box.w / 2, y: box.y, pos: Position.Top };
-    case "r":
-      return { x: box.x + box.w, y: box.y + box.h / 2, pos: Position.Right };
-    case "l":
-      return { x: box.x, y: box.y + box.h / 2, pos: Position.Left };
-    default:
-      return { x: box.x + box.w / 2, y: box.y + box.h, pos: Position.Bottom };
-  }
-}
+/** Percorso SVG → punti (riesportato per compatibilità). */
+export const pathToPoints = toPoints;
 
-/** Percorso SVG (M, L, Q, C) → punti. */
-export function pathToPoints(d: string): OPoint[] {
-  const out: OPoint[] = [];
-  const re = /([MLQC])\s*([^MLQC]*)/gi;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(d))) {
-    const n = (m[2].match(/-?\d*\.?\d+(?:e-?\d+)?/gi) ?? []).map(Number);
-    const cmd = m[1].toUpperCase();
-    if (cmd === "M" || cmd === "L") for (let i = 0; i + 1 < n.length; i += 2) out.push({ x: n[i], y: n[i + 1] });
-    else if (cmd === "Q") for (let i = 0; i + 3 < n.length; i += 4) out.push({ x: n[i + 2], y: n[i + 3], q: { x: n[i], y: n[i + 1] } });
-    else if (cmd === "C") for (let i = 0; i + 5 < n.length; i += 6) out.push({ x: n[i + 4], y: n[i + 5], c: { x1: n[i], y1: n[i + 1], x2: n[i + 2], y2: n[i + 3] } });
-  }
-  // punti doppi consecutivi (es. M x,y L x,y)
-  return out.filter((p, i) => i === 0 || p.q || p.c || p.x !== out[i - 1].x || p.y !== out[i - 1].y);
-}
-
-const iconMarkup = (n: HubNode & { type: "device" }, color: string) =>
+const iconMarkup = (n: { data: DeviceData }, color: string, px = 27) =>
   (() => {
-    const m = renderToStaticMarkup(createElement(deviceIcon(n.data), { size: 27, strokeWidth: 1.7, color }));
+    const m = renderToStaticMarkup(createElement(deviceIcon(n.data), { size: px, strokeWidth: 1.7, color }));
     return m.includes("xmlns=") ? m : m.replace("<svg", '<svg xmlns="http://www.w3.org/2000/svg"');
   })();
 
-export function buildOfficeScene(nodes: HubNode[], edges: HubEdge[], title?: string): OScene {
-  if (!nodes.length) throw new Error("Il diagramma è vuoto");
+export function buildOfficeScene(rawNodes: HubNode[], edges: HubEdge[], title?: string): OScene {
+  if (!rawNodes.length) throw new Error("Il diagramma è vuoto");
+  const nodes = absolutize(rawNodes);
   const items: OItem[] = [];
   let minX = Infinity;
   let minY = Infinity;
@@ -152,6 +120,13 @@ export function buildOfficeScene(nodes: HubNode[], edges: HubEdge[], title?: str
     maxX = Math.max(maxX, n.position.x + w);
     maxY = Math.max(maxY, n.position.y + h);
   }
+  for (const e of edges)
+    for (const p of e.data?.points ?? []) {
+      minX = Math.min(minX, p.x);
+      minY = Math.min(minY, p.y);
+      maxX = Math.max(maxX, p.x);
+      maxY = Math.max(maxY, p.y);
+    }
   const pad = 32;
   minX -= pad;
   minY -= pad;
@@ -168,28 +143,61 @@ export function buildOfficeScene(nodes: HubNode[], edges: HubEdge[], title?: str
     items.push({ t: "shape", id: `${n.id}-t`, name: `Titolo ${n.data.label}`, geom: "pill", x: n.position.x + 12, y: n.position.y - 11, w: tw, h: 22, fill: c, text: title, textColor: "#ffffff", fontSize: 8.5, bold: true, letterSpacing: 0.6 });
   }
 
+  // firewall con VDOM: telaio e contesti, sotto ai collegamenti
+  for (const n of nodes) {
+    if (n.type !== "chassis") continue;
+    const { w, h } = size(n);
+    const { x, y } = n.position;
+    const c = solid(deviceColor(n.data), "#ef4444");
+    items.push({ t: "shape", id: n.id, nodeId: n.id, name: n.data.label, geom: "roundRect", x, y, w, h, radius: 18, fill: tint(c, 6), line: tint(c, 45), lineWidth: 1.5 });
+    items.push({ t: "shape", id: `${n.id}-h`, name: `Intestazione ${n.data.label}`, geom: "rect", x: x + 1, y: y + 45, w: w - 2, h: 1, fill: tint(c, 28) });
+    items.push({ t: "shape", id: `${n.id}-tile`, name: "Icona", geom: "roundRect", x: x + 12, y: y + 7, w: 32, h: 32, radius: 10, fill: tint(c, 16), line: tint(c, 38), lineWidth: 1 });
+    items.push({ t: "icon", id: `${n.id}-i`, nodeId: n.id, x: x + 19.5, y: y + 14.5, w: 17, h: 17, ...(n.data.image ? { image: n.data.image } : { svg: iconMarkup(n, c, 17) }) });
+    items.push({ t: "shape", id: `${n.id}-n`, name: `Nome ${n.data.label}`, geom: "rect", x: x + 52, y: y + 7, w: Math.max(60, w - 150), h: n.data.sub ? 18 : 32, text: n.data.label, textColor: TEXT, fontSize: 9.5, bold: true, align: "left" });
+    if (n.data.sub) items.push({ t: "shape", id: `${n.id}-s`, name: `Dettagli ${n.data.label}`, geom: "rect", x: x + 52, y: y + 24, w: Math.max(60, w - 150), h: 16, text: n.data.sub.replace(/\n/g, " · "), textColor: MUTED, fontSize: 7.5, mono: true, align: "left" });
+    const tag = (n.data.vdomLabel ?? "VDOM").toUpperCase();
+    const tw = tag.length * 6.6 + 18;
+    items.push({ t: "shape", id: `${n.id}-tag`, name: "Etichetta VDOM", geom: "pill", x: x + w - 12 - tw, y: y + 14, w: tw, h: 18, fill: tint(c, 18), text: tag, textColor: c, fontSize: 7.5, bold: true });
+  }
+  for (const n of nodes) {
+    if (n.type !== "vdom") continue;
+    const { w, h } = size(n);
+    const { x, y } = n.position;
+    const c = solid(n.data.color, "#6366f1");
+    items.push({ t: "shape", id: n.id, nodeId: n.id, name: `VDOM ${n.data.label}`, geom: "roundRect", x, y, w, h, radius: 12, fill: "#ffffff", line: tint(c, 55), lineWidth: 1.5 });
+    items.push({ t: "shape", id: `${n.id}-h`, name: `Nome VDOM ${n.data.label}`, geom: "roundRect", x: x + 1.5, y: y + 1.5, w: w - 3, h: 26, radius: 10, fill: tint(c, 14), text: n.data.label, textColor: TEXT, fontSize: 9, bold: true, align: "left", indent: 14 });
+    items.push({ t: "shape", id: `${n.id}-dot`, name: "Colore VDOM", geom: "ellipse", x: x + 10, y: y + 10.5, w: 8, h: 8, fill: c });
+    if (n.data.sub) items.push({ t: "shape", id: `${n.id}-s`, name: `Dettagli VDOM ${n.data.label}`, geom: "rect", x: x + 4, y: y + 32, w: w - 8, h: Math.max(16, h - 38), text: n.data.sub, textColor: MUTED, fontSize: 7.5, mono: true, align: "left", valign: "top" });
+  }
+
   // collegamenti
   for (const e of edges) {
     const s = byId.get(e.source);
     const t = byId.get(e.target);
     if (!s || !t) continue;
     const d = { path: "smooth", arrow: "none", ...(e.data ?? {}) } as NonNullable<HubEdge["data"]>;
-    const a = handlePoint(s, e.sourceHandle);
-    const b = handlePoint(t, e.targetHandle);
-    const args = { sourceX: a.x, sourceY: a.y, sourcePosition: a.pos, targetX: b.x, targetY: b.y, targetPosition: b.pos };
-    const [path, lx, ly] = d.path === "straight" ? getStraightPath(args) : d.path === "bezier" ? getBezierPath(args) : getSmoothStepPath({ ...args, borderRadius: d.path === "step" ? 0 : 14, offset: 22 });
+    const r = edgeRoute(e, s, t);
     const color = solid(d.color, "#64748b");
-    items.push({ t: "line", id: e.id, points: pathToPoints(path), color, width: d.width ?? 1.75, dash: !!(d.dashed || d.animated), arrowStart: d.arrow === "both", arrowEnd: d.arrow !== "none", from: e.source, to: e.target, straight: d.path === "straight" });
+    items.push({ t: "line", id: e.id, points: r.points.length ? r.points : [r.start, r.end], color, width: d.width ?? 1.75, dash: !!(d.dashed || d.animated), arrowStart: d.arrow === "both", arrowEnd: d.arrow !== "none", from: s.type === "point" ? undefined : e.source, to: t.type === "point" ? undefined : e.target, straight: d.path === "straight" && !(d.points ?? []).length });
     if (d.label) {
       const w = d.label.length * 6.4 + 18;
-      items.push({ t: "shape", id: `${e.id}-l`, name: `Etichetta ${d.label}`, geom: "pill", x: lx - w / 2, y: ly - 10, w, h: 20, fill: "#ffffff", line: tint(color, 40), lineWidth: 1, text: d.label, textColor: TEXT, fontSize: 8.5 });
+      items.push({ t: "shape", id: `${e.id}-l`, name: `Etichetta ${d.label}`, geom: "pill", x: r.label.x - w / 2, y: r.label.y - 10, w, h: 20, fill: "#ffffff", line: tint(color, 40), lineWidth: 1, text: d.label, textColor: TEXT, fontSize: 8.5 });
+    }
+    for (const [text, fromEnd] of [
+      [d.sourceLabel, false],
+      [d.targetLabel, true],
+    ] as const) {
+      if (!text) continue;
+      const p = alongPath(r.points.length ? r.points : [r.start, r.end], 26, fromEnd);
+      const w = text.length * 5.9 + 12;
+      items.push({ t: "shape", id: `${e.id}-${fromEnd ? "t" : "s"}`, name: `Porta ${text}`, geom: "roundRect", x: p.x - w / 2, y: p.y - 8, w, h: 16, radius: 4, fill: "#ffffff", line: tint(color, 30), lineWidth: 0.75, text, textColor: MUTED, fontSize: 7, mono: true });
     }
   }
 
   for (const n of nodes) {
     const { w, h } = size(n);
     const { x, y } = n.position;
-    if (n.type === "zone") continue;
+    if (n.type === "zone" || n.type === "chassis" || n.type === "vdom" || n.type === "point") continue;
     if (n.type === "note") {
       items.push({ t: "shape", id: n.id, nodeId: n.id, name: "Nota", geom: "roundRect", x, y, w, h, radius: 8, fill: "#fef3c7", line: "#fcd34d", lineWidth: 1, text: n.data.label, textColor: "#451a03", fontSize: 9.5, align: "left", valign: "top" });
       continue;
@@ -198,7 +206,7 @@ export function buildOfficeScene(nodes: HubNode[], edges: HubEdge[], title?: str
       const c = solid(deviceColor(n.data), "#64748b");
       const tx = x + (w - 58) / 2;
       items.push({ t: "shape", id: n.id, nodeId: n.id, name: n.data.label, geom: "roundRect", x: tx, y, w: 58, h: 58, radius: 16, fill: n.data.image ? "#ffffff" : tint(c, 12), line: tint(c, 38), lineWidth: 1 });
-      items.push({ t: "icon", id: `${n.id}-i`, nodeId: n.id, x: tx + 15.5, y: y + 15.5, w: 27, h: 27, ...(n.data.image ? { image: n.data.image } : { svg: iconMarkup(n as HubNode & { type: "device" }, c) }) });
+      items.push({ t: "icon", id: `${n.id}-i`, nodeId: n.id, x: tx + 15.5, y: y + 15.5, w: 27, h: 27, ...(n.data.image ? { image: n.data.image } : { svg: iconMarkup(n, c) }) });
       const lines = n.data.label.split("\n").length + Math.floor(n.data.label.length / 19);
       items.push({ t: "shape", id: `${n.id}-n`, name: `Nome ${n.data.label}`, geom: "rect", x: x - 8, y: y + 62, w: w + 16, h: 16 * Math.max(1, lines), text: n.data.label, textColor: TEXT, fontSize: 9, bold: true });
       if (n.data.sub) {

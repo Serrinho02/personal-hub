@@ -14,7 +14,7 @@ export const DEFAULT_EDGE: HubEdgeData = { path: "smooth", arrow: "none", color:
 export function styledEdge(e: HubEdge): HubEdge {
   const d = { ...DEFAULT_EDGE, ...(e.data ?? {}) };
   const marker = { type: MarkerType.ArrowClosed, color: d.color ?? "#64748b", width: 16, height: 16 };
-  return { ...e, type: "hub", data: d, markerEnd: d.arrow !== "none" ? marker : undefined, markerStart: d.arrow === "both" ? marker : undefined, zIndex: 1 };
+  return { ...e, type: "hub", data: d, markerEnd: d.arrow !== "none" ? marker : undefined, markerStart: d.arrow === "both" ? marker : undefined, zIndex: 5 };
 }
 
 const dev = (id: string, kind: string, label: string, x: number, y: number, sub?: string): HubNode => ({ id, type: "device", position: { x, y }, data: { kind, label, sub } as never });
