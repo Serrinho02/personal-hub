@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { CheckCircle2, ChevronDown, ChevronRight, Columns3, Flag, FolderX, List, ListChecks, PartyPopper, X } from "lucide-react";
+import { Check, CheckCircle2, ChevronDown, ChevronRight, Columns3, Flag, FolderOpen, FolderX, List, ListChecks, PartyPopper, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useNow } from "../components/hooks";
 import { QuickAdd } from "../components/QuickAdd";
@@ -9,7 +9,7 @@ import { addDaysISO, datePart, diffDays, formatDayHeader, formatLong, todayISO }
 import { isOpen, isOverdue, PRIORITY_LABEL } from "../core/selectors";
 import { expandSelection, projectTree, withDescendants } from "../core/projectTree";
 import { applyFilter, EMPTY_FILTER, isFiltered, matchPriorities, matchProjects, matchWhen, toggle, type TaskFilter, type When } from "../core/taskFilter";
-import { PRIORITY_COLORS } from "../components/ui";
+import { Menu, PRIORITY_COLORS } from "../components/ui";
 import type { Priority, Task } from "../core/types";
 import { useHub, useTasks } from "../store/hub";
 
@@ -84,25 +84,61 @@ function Section({ group, now, showProject }: { group: Group; now: Date; showPro
   );
 }
 
-function Pill({ active, onClick, children, color, title }: { active: boolean; onClick: () => void; children: ReactNode; color?: string; title?: string }) {
-  // attivo: tinta del colore del progetto (o dell'accento), mai un blocco scuro
+/** Pulsante a tendina per un filtro a scelta multipla: mostra cosa è scelto e si azzera con la ×. */
+function FilterMenu({ label, icon, summary, color, onClear, children, width = 240 }: { label: string; icon: ReactNode; summary?: string; color?: string; onClear?: () => void; children: ReactNode; width?: number }) {
+  const active = !!summary;
   const tint = color ?? "var(--accent)";
   return (
-    <button
-      type="button"
-      title={title}
-      aria-pressed={active}
-      onClick={onClick}
-      style={active ? { borderColor: `color-mix(in srgb, ${tint} 45%, transparent)`, background: `color-mix(in srgb, ${tint} 13%, var(--panel))`, color: color ? "var(--text)" : "var(--accent)" } : undefined}
-      className={clsx("flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-[12.5px] font-medium transition-all", active ? "shadow-[0_1px_2px_rgba(0,0,0,.05)]" : "border-line bg-panel/70 text-muted hover:border-[color-mix(in_srgb,var(--accent)_35%,var(--line))] hover:text-text")}
+    <Menu
+      width={width}
+      trigger={(open) => (
+        <span
+          className={clsx("flex h-8 items-center rounded-xl border text-[12.5px] font-medium transition-colors", active ? "" : "border-line bg-panel text-muted hover:text-text")}
+          style={active ? { borderColor: `color-mix(in srgb, ${tint} 40%, transparent)`, background: `color-mix(in srgb, ${tint} 11%, var(--panel))`, color: "var(--text)" } : undefined}
+        >
+          <button type="button" onClick={open} aria-haspopup="menu" aria-label={active ? `${label}: ${summary}` : label} className="flex h-full items-center gap-1.5 pl-2.5 pr-2">
+            <span style={active ? { color: tint } : undefined} className="flex">
+              {icon}
+            </span>
+            {active ? (
+              <>
+                <span className="text-muted">{label}:</span>
+                <span className="max-w-[160px] truncate font-semibold">{summary}</span>
+              </>
+            ) : (
+              label
+            )}
+            {!active && <ChevronDown size={13} className="opacity-60" />}
+          </button>
+          {onClear && (
+            <button type="button" onClick={onClear} aria-label={`Togli il filtro ${label.toLowerCase()}`} title="Togli il filtro" className="mr-1 flex h-6 w-6 items-center justify-center rounded-lg text-muted hover:bg-hover hover:text-text">
+              <X size={12} />
+            </button>
+          )}
+        </span>
+      )}
     >
-      {color && <span className="h-2 w-2 rounded-full" style={{ background: color }} />}
-      {children}
+      {() => (
+        <div role="menu" aria-label={label}>
+          <div className="px-2 pb-1 pt-1.5 text-[11px] font-semibold uppercase tracking-[0.08em] text-faint">{label} · puoi sceglierne più di uno</div>
+          {children}
+        </div>
+      )}
+    </Menu>
+  );
+}
+
+function CheckItem({ checked, onClick, count, indent = 0, title, children }: { checked: boolean; onClick: () => void; count: number; indent?: number; title?: string; children: ReactNode }) {
+  return (
+    <button type="button" role="menuitemcheckbox" aria-checked={checked} onClick={onClick} title={title} className={clsx("flex w-full items-center gap-2 rounded-md py-1.5 pr-2 text-left text-[13px] hover:bg-hover", checked && "bg-accent-soft/60")} style={{ paddingLeft: 8 + indent * 14 }}>
+      <span className={clsx("flex h-4 w-4 shrink-0 items-center justify-center rounded border", checked ? "border-accent bg-accent text-white" : "border-line bg-panel")}>{checked && <Check size={11} strokeWidth={3} />}</span>
+      <span className="flex min-w-0 flex-1 items-center gap-2">{children}</span>
+      <span className="text-[11.5px] tabular text-faint">{count}</span>
     </button>
   );
 }
 
-function Segmented<T extends string>({ value, onChange, options, label }: { value: T; onChange: (v: T) => void; options: { value: T; label: string; icon?: ReactNode }[]; label: string }) {
+function Segmented<T extends string>({ value, onChange, options, label }: { value: T; onChange: (v: T) => void; options: { value: T; label: ReactNode; name?: string; icon?: ReactNode }[]; label: string }) {
   return (
     <div role="radiogroup" aria-label={label} className="inline-flex shrink-0 gap-0.5 rounded-xl bg-panel-2 p-0.5">
       {options.map((o) => (
@@ -111,6 +147,7 @@ function Segmented<T extends string>({ value, onChange, options, label }: { valu
           type="button"
           role="radio"
           aria-checked={value === o.value}
+          aria-label={o.name}
           onClick={() => onChange(o.value)}
           className={clsx("flex h-7 items-center gap-1.5 rounded-[10px] px-2.5 text-[12.5px] font-medium transition-all", value === o.value ? "bg-panel text-accent shadow-[0_1px_2px_rgba(0,0,0,.06),0_4px_12px_-6px_rgba(0,0,0,.2)]" : "text-muted hover:text-text")}
         >
@@ -249,7 +286,7 @@ export function TasksPage() {
   return (
     <div className="h-full overflow-y-auto">
       <div className={clsx("mx-auto px-10 pt-10", board ? "max-w-none pb-6" : "max-w-[880px] pb-28")}>
-        <div className={clsx(board && "max-w-[880px]")}>
+        <div className={clsx(board && "mx-auto max-w-[1080px]")}>
         <header className="mb-7 flex items-end gap-6">
           <div className="min-w-0 flex-1">
             <div className="text-[12.5px] font-semibold uppercase tracking-[0.1em] text-faint">{formatLong(today)}</div>
@@ -274,7 +311,67 @@ export function TasksPage() {
           <span className="font-medium">#</span> progetto · <span className="font-medium">!</span> o <span className="font-medium">-</span> quando ricevere il promemoria (Tab per completare) · capisce anche «domani alle 15», «ogni lunedì» · incolla o trascina immagini e file · tasto <span className="font-medium">N</span> per tornare qui
         </p>
 
-        <div className="mt-6 flex flex-wrap items-center gap-2">
+        <div className="mt-6 flex flex-wrap items-center gap-2" role="group" aria-label="Filtri">
+          <Segmented
+            label="Quando"
+            value={filter.when}
+            onChange={setWhen}
+            options={[
+              { value: "all", label: <>Tutte <span className="tabular opacity-55">{countFor({ when: "all" })}</span></>, name: "Tutte" },
+              { value: "today", label: <>Oggi <span className="tabular opacity-55">{countFor({ when: "today" })}</span></>, name: "Oggi" },
+              { value: "nodate", label: <>Senza data <span className="tabular opacity-55">{countFor({ when: "nodate" })}</span></>, name: "Senza data" },
+            ]}
+          />
+          {(projectList.length > 0 || hasNoProject) && (
+            <FilterMenu
+              label="Progetto"
+              icon={<FolderOpen size={14} />}
+              summary={filter.projects.length === 0 ? undefined : filter.projects.length === 1 ? (filter.projects[0] ? projects[filter.projects[0]]?.name ?? "1 progetto" : "Senza progetto") : `${filter.projects.length} progetti`}
+              color={filter.projects.length === 1 && filter.projects[0] ? projects[filter.projects[0]]?.color : undefined}
+              onClear={filter.projects.length ? () => setFilter({ ...filter, projects: [] }) : undefined}
+              width={300}
+            >
+              {projectList.map(({ project: p, depth, hasChildren }) => (
+                <CheckItem key={p.id} checked={filter.projects.includes(p.id)} onClick={() => setFilter({ ...filter, projects: toggle(filter.projects, p.id) })} count={projectCount(p.id)} indent={depth} title={hasChildren ? "Comprende i sottoprogetti" : undefined}>
+                  <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: p.color }} />
+                  <span className="truncate">{p.name}</span>
+                </CheckItem>
+              ))}
+              {hasNoProject && (
+                <CheckItem checked={filter.projects.includes("")} onClick={() => setFilter({ ...filter, projects: toggle(filter.projects, "") })} count={projectCount("")}>
+                  <FolderX size={13} className="shrink-0 text-muted" />
+                  <span>Senza progetto</span>
+                </CheckItem>
+              )}
+            </FilterMenu>
+          )}
+          <FilterMenu
+            label="Priorità"
+            icon={<Flag size={14} />}
+            summary={filter.priorities.length === 0 ? undefined : filter.priorities.length === 1 ? (filter.priorities[0] ? PRIORITY_LABEL[filter.priorities[0]] : "Nessuna") : `${filter.priorities.length} priorità`}
+            color={filter.priorities.length === 1 && filter.priorities[0] ? PRIORITY_COLORS[filter.priorities[0]] : undefined}
+            onClear={filter.priorities.length ? () => setFilter({ ...filter, priorities: [] }) : undefined}
+          >
+            {([4, 3, 2, 1, 0] as Priority[]).map((pr) => (
+              <CheckItem key={pr} checked={filter.priorities.includes(pr)} onClick={() => setFilter({ ...filter, priorities: toggle(filter.priorities, pr) })} count={priorityCount(pr)}>
+                <Flag size={13} className="shrink-0" style={{ color: PRIORITY_COLORS[pr] }} fill={pr ? PRIORITY_COLORS[pr] : "none"} />
+                <span>{pr ? PRIORITY_LABEL[pr] : "Nessuna priorità"}</span>
+              </CheckItem>
+            ))}
+          </FilterMenu>
+          <span className="flex-1" />
+          {board && (
+            <Segmented
+              label="Colonne della bacheca"
+              value={boardBy}
+              onChange={setBoardBy}
+              options={[
+                { value: "due", label: "Scadenza" },
+                { value: "project", label: "Progetto" },
+                { value: "priority", label: "Priorità" },
+              ]}
+            />
+          )}
           <Segmented
             label="Vista"
             value={view}
@@ -284,73 +381,18 @@ export function TasksPage() {
               { value: "board", label: "Bacheca", icon: <Columns3 size={14} /> },
             ]}
           />
-          {board && (
-            <>
-              <span className="ml-2 text-[12px] text-faint">Colonne per</span>
-              <Segmented
-                label="Colonne della bacheca"
-                value={boardBy}
-                onChange={setBoardBy}
-                options={[
-                  { value: "due", label: "Scadenza" },
-                  { value: "project", label: "Progetto" },
-                  { value: "priority", label: "Priorità" },
-                ]}
-              />
-              <span className="ml-auto text-[11.5px] text-faint">Trascina le schede tra le colonne per ripianificare</span>
-            </>
-          )}
         </div>
-        <div className="mt-3 flex flex-col gap-2" role="group" aria-label="Filtri">
-          <div className="flex flex-wrap items-center gap-2">
-            <Pill active={filter.when === "all"} onClick={() => setWhen("all")}>
-              Tutte <span className="opacity-60 tabular">{countFor({ when: "all" })}</span>
-            </Pill>
-            <Pill active={filter.when === "today"} onClick={() => setWhen(filter.when === "today" ? "all" : "today")}>
-              Oggi <span className="opacity-60 tabular">{countFor({ when: "today" })}</span>
-            </Pill>
-            <Pill active={filter.when === "nodate"} onClick={() => setWhen(filter.when === "nodate" ? "all" : "nodate")}>
-              Senza data <span className="opacity-60 tabular">{countFor({ when: "nodate" })}</span>
-            </Pill>
-            <span className="mx-1 h-5 w-px shrink-0 bg-line" />
-            {[4, 3, 2, 1, 0].map((p) => {
-              const pr = p as Priority;
-              const n = priorityCount(pr);
-              if (!n && !filter.priorities.includes(pr)) return null;
-              return (
-                <Pill key={p} active={filter.priorities.includes(pr)} title={`Priorità ${PRIORITY_LABEL[p].toLowerCase()} (puoi sceglierne più di una)`} onClick={() => setFilter({ ...filter, priorities: toggle(filter.priorities, pr) })}>
-                  <Flag size={12} style={{ color: PRIORITY_COLORS[p] }} fill={p ? PRIORITY_COLORS[p] : "none"} />
-                  {p ? PRIORITY_LABEL[p] : "Nessuna priorità"} <span className="opacity-60 tabular">{n}</span>
-                </Pill>
-              );
-            })}
-          </div>
-          {(projectList.length > 0 || hasNoProject) && (
-            <div className="flex flex-wrap items-center gap-2">
-              {projectList.map(({ project: p, depth, hasChildren }) => (
-                <Pill key={p.id} active={filter.projects.includes(p.id)} color={p.color} title={hasChildren ? "Comprende i sottoprogetti · puoi scegliere più progetti insieme" : "Puoi scegliere più progetti insieme"} onClick={() => setFilter({ ...filter, projects: toggle(filter.projects, p.id) })}>
-                  {depth > 0 && <span className="text-faint">{"↳".padStart(depth, "\u00a0")}</span>}
-                  {p.name} <span className="opacity-60 tabular">{projectCount(p.id)}</span>
-                </Pill>
-              ))}
-              {hasNoProject && projectList.length > 0 && (
-                <Pill active={filter.projects.includes("")} onClick={() => setFilter({ ...filter, projects: toggle(filter.projects, "") })}>
-                  <FolderX size={12} /> Senza progetto <span className="opacity-60 tabular">{projectCount("")}</span>
-                </Pill>
-              )}
-            </div>
-          )}
-          {filteredAny && (
-            <div className="flex items-center gap-2 px-1 text-[12px] text-muted">
-              <span>
-                {filtered.length} di {counts.all} attività
-              </span>
-              <button type="button" onClick={() => setFilter(EMPTY_FILTER)} className="flex items-center gap-1 rounded-md px-1.5 py-0.5 font-medium text-accent hover:bg-hover">
-                <X size={12} /> Azzera filtri
-              </button>
-            </div>
-          )}
-        </div>
+        {filteredAny && (
+          <p className={clsx("mt-2 px-1 text-[12px] text-muted", board && "text-center")} aria-live="polite">
+            Stai vedendo <b className="font-semibold text-text tabular">{filtered.length}</b> di {counts.all} attività aperte
+            {filter.when !== "all" && <> · {filter.when === "today" ? "in scadenza oggi o in ritardo" : "senza data"}</>}
+            {filter.projects.length > 0 && <> · {filter.projects.map((id) => (id ? projects[id]?.name : "senza progetto")).filter(Boolean).join(", ")}</>}
+            {filter.priorities.length > 0 && <> · priorità {filter.priorities.map((p) => (p ? PRIORITY_LABEL[p] : "nessuna").toLowerCase()).join(", ")}</>}
+            <button type="button" onClick={() => setFilter(EMPTY_FILTER)} className="ml-2 inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 align-middle font-medium text-accent hover:bg-hover" title="Mostra di nuovo tutte le attività aperte">
+              <X size={12} /> Azzera filtri
+            </button>
+          </p>
+        )}
 
         </div>
         {board && (

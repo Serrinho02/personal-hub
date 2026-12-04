@@ -1,0 +1,81 @@
+{
+  "name": "personal-hub",
+  "private": true,
+  "version": "1.5.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "typecheck": "tsc -b --noEmit",
+    "test": "vitest run",
+    "tauri": "tauri",
+    "drawio": "node scripts/fetch-drawio.mjs",
+    "predev": "node scripts/fetch-drawio.mjs && node scripts/prepare-excalidraw.mjs && node scripts/prepare-pdfjs.mjs",
+    "prebuild": "node scripts/fetch-drawio.mjs && node scripts/prepare-excalidraw.mjs && node scripts/prepare-pdfjs.mjs"
+  },
+  "dependencies": {
+    "@excalidraw/excalidraw": "^0.18.1",
+    "@kenjiuno/msgreader": "^1.29.0",
+    "@tauri-apps/api": "^2.12.5",
+    "@tauri-apps/plugin-autostart": "^2.7.0",
+    "@tauri-apps/plugin-dialog": "^2.8.4",
+    "@tauri-apps/plugin-global-shortcut": "^2.4.1",
+    "@tauri-apps/plugin-notification": "^2.8.1",
+    "@tauri-apps/plugin-opener": "^2.7.3",
+    "@tauri-apps/plugin-process": "^2.4.0",
+    "@tauri-apps/plugin-updater": "^2.14.1",
+    "@tiptap/extension-code-block-lowlight": "^3.35.1",
+    "@tiptap/extension-details": "^3.35.1",
+    "@tiptap/extension-highlight": "^3.35.1",
+    "@tiptap/extension-image": "^3.35.1",
+    "@tiptap/extension-list": "^3.35.1",
+    "@tiptap/extension-subscript": "^3.35.1",
+    "@tiptap/extension-superscript": "^3.35.1",
+    "@tiptap/extension-table": "^3.35.1",
+    "@tiptap/extension-text-align": "^3.35.1",
+    "@tiptap/extension-text-style": "^3.35.1",
+    "@tiptap/extensions": "^3.35.1",
+    "@tiptap/pm": "^3.35.1",
+    "@tiptap/react": "^3.35.1",
+    "@tiptap/starter-kit": "^3.35.1",
+    "@tiptap/suggestion": "^3.35.1",
+    "@xyflow/react": "^13.0.3",
+    "clsx": "^2.1.1",
+    "date-fns": "^4.4.0",
+    "docx": "^9.16.2",
+    "highlight.js": "^11.12.0",
+    "lowlight": "^3.3.0",
+    "lucide-react": "^1.82.0",
+    "pdf-lib": "^1.17.1",
+    "pdfjs-dist": "^6.5.438",
+    "pdfmake": "^0.3.15",
+    "postal-mime": "^4.2.1",
+    "pptxgenjs": "^4.0.1",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zustand": "^5.1.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@tauri-apps/cli": "^2.12.6",
+    "@types/pdfmake": "^0.3.5",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.0",
+    "adm-zip": "^0.6.1",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.0",
+    "vitest": "^5.1.2"
+  },
+  "overrides": {
+    "lodash-es": "4.18.1",
+    "katex": "0.19.1",
+    "@excalidraw/excalidraw": {
+      "nanoid": "5.1.16"
+    },
+    "@excalidraw/mermaid-to-excalidraw": {
+      "nanoid": "5.1.16"
+    }
+  }
+}

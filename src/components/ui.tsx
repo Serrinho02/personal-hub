@@ -175,15 +175,16 @@ export function Modal({ open, onClose, title, children, width = 520, footer }: {
 
 /** Menu a comparsa ancorato al pulsante che lo apre. */
 export function Menu({ trigger, children, align = "left", width = 220 }: { trigger: (open: () => void) => ReactNode; children: (close: () => void) => ReactNode; align?: "left" | "right"; width?: number }) {
-  const [pos, setPos] = useState<{ x: number; y: number } | null>(null);
+  const [pos, setPos] = useState<{ x: number; y: number; up?: boolean } | null>(null);
   const ref = useRef<HTMLSpanElement>(null);
   const close = () => setPos(null);
   const open = () => {
     const r = ref.current?.getBoundingClientRect();
     if (!r) return;
     const x = align === "right" ? Math.max(8, r.right - width) : Math.min(r.left, window.innerWidth - width - 8);
-    const y = r.bottom + 4;
-    setPos({ x, y });
+    // vicino al fondo dello schermo (es. barre di azioni in basso) si apre verso l'alto
+    const up = r.bottom > window.innerHeight * 0.62;
+    setPos(up ? { x, y: window.innerHeight - r.top + 4, up } : { x, y: r.bottom + 4 });
   };
   useEffect(() => {
     if (!pos) return;
@@ -201,7 +202,7 @@ export function Menu({ trigger, children, align = "left", width = 220 }: { trigg
           <div className="fixed inset-0 z-50" onMouseDown={close}>
             <div
               className="anim-fade absolute max-h-[70vh] overflow-y-auto rounded-lg border border-line bg-panel p-1 shadow-xl"
-              style={{ left: pos.x, top: Math.min(pos.y, window.innerHeight - 40), width }}
+              style={pos.up ? { left: pos.x, bottom: pos.y, width } : { left: pos.x, top: Math.min(pos.y, window.innerHeight - 40), width }}
               onMouseDown={(e) => e.stopPropagation()}
               onClick={(e) => e.stopPropagation()}
             >

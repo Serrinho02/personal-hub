@@ -771,3 +771,26 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
 .hub-flow .react-flow__node-point {
   cursor: grab;
 }
+
+/* bacheca attività: scorrimento orizzontale fluido, senza barra, sfumata ai bordi */
+.board-scroller {
+  scroll-behavior: smooth;
+  scrollbar-width: none;
+}
+.board-scroller::-webkit-scrollbar {
+  display: none;
+}
+.board-scroller.fade-l.fade-r {
+  mask-image: linear-gradient(to right, transparent, #000 28px, #000 calc(100% - 28px), transparent);
+}
+.board-scroller.fade-l:not(.fade-r) {
+  mask-image: linear-gradient(to right, transparent, #000 28px);
+}
+.board-scroller.fade-r:not(.fade-l) {
+  mask-image: linear-gradient(to left, transparent, #000 28px);
+}
+@media (prefers-reduced-motion: reduce) {
+  .board-scroller {
+    scroll-behavior: auto;
+  }
+}

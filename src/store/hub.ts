@@ -1,5 +1,5 @@
 import { blankSubnet, type IpSubnet } from "../core/ipam";
-import { blankDevice, type Device } from "../core/devices";
+import { blankDevice, setDeviceKinds, type Device } from "../core/devices";
 /**
  * Store dei dati: caricato all'avvio dalla cartella, aggiornato in modo ottimistico
  * e sincronizzato tra le finestre tramite gli eventi del core.
@@ -39,6 +39,8 @@ export interface HubState extends Maps {
 
   save<K extends Collection>(collection: K, item: CollectionMap[K]): Promise<CollectionMap[K] | null>;
   remove(collection: Collection, id: string, label?: string): Promise<void>;
+  /** elimina più elementi insieme, con un solo avviso «Annulla» che li ripristina tutti */
+  removeMany(collection: Collection, ids: string[], label: string): Promise<number>;
 
   addTask(partial: Partial<Task>): Promise<Task | null>;
   updateTask(id: string, patch: Partial<Task>): Promise<void>;
@@ -249,6 +251,31 @@ export const useHub = create<HubState>((set, get) => ({
     }
   },
 
+  async removeMany(collection, ids, label) {
+    const done: string[] = [];
+    for (const id of ids) {
+      if (!(get()[collection] as Record<string, unknown>)[id]) continue;
+      await get().remove(collection, id);
+      if (!(get()[collection] as Record<string, unknown>)[id]) done.push(id);
+    }
+    if (done.length)
+      toast("info", `${label} spostati nel cestino`, {
+        label: "Annulla",
+        run: async () => {
+          const m = { ...(get()[collection] as Record<string, unknown>) };
+          for (const id of done) {
+            try {
+              m[id] = NORMALIZERS[collection](await backend().restoreItem(collection, id));
+            } catch {
+              /* già ripristinato o rimosso dal cestino */
+            }
+          }
+          set({ [collection]: m } as Partial<HubState>);
+        },
+      });
+    return done.length;
+  },
+
   // ------------------------------------------------------------ attività
 
   async addTask(partial) {
@@ -430,3 +457,9 @@ async function migrateInbox() {
   }
   useHub.setState({ inbox: {} });
 }
+
+// le categorie dei dispositivi vivono nelle impostazioni: il modulo dei dispositivi le legge da qui
+setDeviceKinds(useHub.getState().settings.deviceKinds);
+useHub.subscribe((st, prev) => {
+  if (st.settings.deviceKinds !== prev.settings.deviceKinds) setDeviceKinds(st.settings.deviceKinds);
+});

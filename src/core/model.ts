@@ -1,7 +1,7 @@
 /** Valori predefiniti e normalizzazione dei file letti da disco (tollera file modificati a mano). */
 import { nowLocal } from "./dates";
 import { newId } from "./ids";
-import { normalizeDevice } from "./devices";
+import { DEFAULT_DEVICE_KINDS, normalizeDevice } from "./devices";
 import { normalizeSubnet } from "./ipam";
 import type { Category, Collection, Diagram, HubEvent, InboxItem, Note, Priority, Project, Settings, Task, PdfAnnotation } from "./types";
 
@@ -219,6 +219,7 @@ export function defaultSettings(): Settings {
     shortcut: "Ctrl+Alt+Space",
     staleDays: 14,
     customDevices: [],
+    deviceKinds: DEFAULT_DEVICE_KINDS,
   };
 }
 
@@ -263,6 +264,14 @@ export function normalizeSettings(raw: unknown): Settings {
           .filter((d) => d && typeof d.id === "string" && typeof d.label === "string")
           .map((d) => ({ id: String(d.id), label: String(d.label), vendor: optStr(d.vendor), color: typeof d.color === "string" ? d.color : "#64748b", image: typeof d.image === "string" && d.image.startsWith("data:image/") ? d.image : undefined, icon: optStr(d.icon) }))
       : [],
+    deviceKinds: (() => {
+      const list = Array.isArray(r.deviceKinds)
+        ? (r.deviceKinds as Record<string, unknown>[]).filter((k) => k && str(k.id).trim() && str(k.label).trim()).map((k) => ({ id: str(k.id).trim(), label: str(k.label).trim(), icon: str(k.icon, "other") }))
+        : [];
+      const unique = list.filter((k, i) => list.findIndex((x) => x.id === k.id) === i);
+      if (!unique.length) return d.deviceKinds;
+      return unique.some((k) => k.id === "other") ? unique : [...unique, DEFAULT_DEVICE_KINDS[DEFAULT_DEVICE_KINDS.length - 1]];
+    })(),
   };
 }
 

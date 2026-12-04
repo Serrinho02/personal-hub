@@ -3,7 +3,17 @@ import { newId } from "./ids";
 import { nowLocal } from "./dates";
 import type { Base } from "./types";
 
-export type DeviceKind = "firewall" | "switch" | "router" | "ap" | "wlc" | "server" | "storage" | "other";
+/** Categorie predefinite; l'utente può rinominarle, toglierle o aggiungerne altre (Impostazioni). */
+export type BuiltinKind = "firewall" | "switch" | "router" | "ap" | "wlc" | "server" | "storage" | "other";
+/** Id della categoria: una predefinita oppure una creata dall'utente. */
+export type DeviceKind = string;
+
+export interface DeviceKindDef {
+  id: DeviceKind;
+  label: string;
+  /** nome dell'icona (vedi DeviceIcons) */
+  icon: string;
+}
 export type DeviceStatus = "planned" | "active" | "maintenance" | "retired";
 
 export type IfaceRole = "mgmt" | "service" | "p2p" | "vip" | "loopback" | "ha" | "other";
@@ -70,6 +80,8 @@ export interface Device extends Base {
   /** sede, edificio, rack/U */
   location: string;
   role: string;
+  /** cluster HA: gli apparati dello stesso cluster possono condividere IP (VIP, management) */
+  haCluster: string;
   /** indirizzo dell'interfaccia web (se diverso da https://IP) */
   url: string;
   /** fine supporto / garanzia (YYYY-MM-DD) */
@@ -81,16 +93,26 @@ export interface Device extends Base {
   credentials: DeviceCredential[];
 }
 
-export const DEVICE_KINDS: { id: DeviceKind; label: string }[] = [
-  { id: "firewall", label: "Firewall" },
-  { id: "switch", label: "Switch" },
-  { id: "router", label: "Router" },
-  { id: "ap", label: "Access point" },
-  { id: "wlc", label: "Wireless controller" },
-  { id: "server", label: "Server / VM" },
-  { id: "storage", label: "Storage" },
-  { id: "other", label: "Altro" },
+export const DEFAULT_DEVICE_KINDS: DeviceKindDef[] = [
+  { id: "firewall", label: "Firewall", icon: "firewall" },
+  { id: "switch", label: "Switch", icon: "switch" },
+  { id: "router", label: "Router", icon: "router" },
+  { id: "ap", label: "Access point", icon: "ap" },
+  { id: "wlc", label: "Wireless controller", icon: "wlc" },
+  { id: "server", label: "Server / VM", icon: "server" },
+  { id: "storage", label: "Storage", icon: "storage" },
+  { id: "other", label: "Altro", icon: "other" },
 ];
+
+// categorie in uso (dalle impostazioni); «Altro» c'è sempre, è il ripiego
+let kinds: DeviceKindDef[] = DEFAULT_DEVICE_KINDS;
+export function setDeviceKinds(list?: DeviceKindDef[]) {
+  const base = list?.length ? list : DEFAULT_DEVICE_KINDS;
+  kinds = base.some((k) => k.id === "other") ? base : [...base, DEFAULT_DEVICE_KINDS[DEFAULT_DEVICE_KINDS.length - 1]];
+}
+export const deviceKinds = () => kinds;
+export const kindDef = (id: DeviceKind): DeviceKindDef => kinds.find((k) => k.id === id) ?? DEFAULT_DEVICE_KINDS.find((k) => k.id === id) ?? { id, label: id, icon: "other" };
+export const kindLabel = (id: DeviceKind) => kindDef(id).label;
 export const DEVICE_STATUS: { id: DeviceStatus; label: string; color: string }[] = [
   { id: "active", label: "In produzione", color: "#10b981" },
   { id: "planned", label: "Pianificato", color: "#3b82f6" },
@@ -102,7 +124,8 @@ const s = (v: unknown, d = "") => (typeof v === "string" ? v : typeof v === "num
 const os = (v: unknown) => (typeof v === "string" && v.trim() ? v : undefined);
 
 export function normalizeDevice(raw: Record<string, unknown>): Device {
-  const kind = DEVICE_KINDS.some((k) => k.id === raw.kind) ? (raw.kind as DeviceKind) : "other";
+  // una categoria non più esistente resta: la scheda la mostra come «Altro» finché non la cambi
+  const kind = s(raw.kind).trim() || "other";
   const status = DEVICE_STATUS.some((k) => k.id === raw.status) ? (raw.status as DeviceStatus) : "active";
   return {
     id: s(raw.id),
@@ -121,6 +144,7 @@ export function normalizeDevice(raw: Record<string, unknown>): Device {
     firmware: s(raw.firmware),
     location: s(raw.location),
     role: s(raw.role),
+    haCluster: s(raw.haCluster).trim(),
     url: s(raw.url),
     supportUntil: os(raw.supportUntil) && /^\d{4}-\d{2}-\d{2}$/.test(String(raw.supportUntil)) ? String(raw.supportUntil) : undefined,
     projectId: os(raw.projectId),
@@ -202,14 +226,68 @@ export const ipOnly = (v: string) => v.trim().split("/")[0];
 /** Testo con tutti gli indirizzi (per la ricerca). */
 export const addressText = (d: Device) => [d.mgmtIp, d.otherIps, ...d.interfaces.map((i) => `${i.name} ${i.ip} ${i.vlan} ${i.peer} ${i.description}`)].join(" ");
 
+/**
+ * «Proprietario» di un indirizzo: il dispositivo, oppure il suo cluster HA (per progetto).
+ * Due apparati dello stesso cluster che usano lo stesso IP non sono un conflitto.
+ */
+export const ipOwner = (d: Device) => (d.haCluster.trim() ? `ha:${d.projectId ?? ""}:${d.haCluster.trim().toLowerCase()}` : d.id);
+export const sameCluster = (a: Device, b: Device) => a.id === b.id || (!!a.haCluster.trim() && ipOwner(a) === ipOwner(b));
+
+const ipsOf = (d: Device) => new Set([ipOnly(d.mgmtIp), ...d.interfaces.map((i) => ipOnly(i.ip))].filter(Boolean));
+
+/** Dispositivi (fuori dal cluster di `d`) che usano uno dei suoi IP. */
+export function ipClashes(d: Device, all: Device[]): Device[] {
+  if (d.status === "retired") return [];
+  const mine = ipsOf(d);
+  if (!mine.size) return [];
+  return all.filter((o) => o.status !== "retired" && !sameCluster(d, o) && [...ipsOf(o)].some((ip) => mine.has(ip)));
+}
+
+/** Nome proposto per il cluster HA di due o più apparati: la parte comune degli hostname (FW-MI-01 + FW-MI-02 → FW-MI). */
+export function suggestClusterName(devs: Device[]): string {
+  const existing = devs.find((x) => x.haCluster.trim())?.haCluster.trim();
+  if (existing) return existing;
+  const names = devs.map((x) => x.name.trim()).filter(Boolean);
+  if (!names.length) return "HA";
+  let p = names[0];
+  for (const n of names.slice(1)) while (p && !n.toLowerCase().startsWith(p.toLowerCase())) p = p.slice(0, -1);
+  p = p.replace(/[-_. ]*[0-9]*[ab]?$/i, "").replace(/[-_. ]+$/, "");
+  return p.length >= 3 ? p : `${names[0]}-HA`;
+}
+
+/**
+ * Gruppi di apparati che sembrano coppie HA non ancora dichiarate:
+ * condividono un IP e sono dello stesso tipo, vendor e modello.
+ */
+export function haCandidates(all: Device[]): Device[][] {
+  const live = all.filter((d) => d.status !== "retired");
+  const parent = new Map(live.map((d) => [d.id, d.id]));
+  const find = (x: string): string => (parent.get(x) === x ? x : find(parent.get(x)!));
+  const twin = (a: Device, b: Device) => a.kind === b.kind && a.vendor.trim().toLowerCase() === b.vendor.trim().toLowerCase() && a.model.trim().toLowerCase() === b.model.trim().toLowerCase() && (a.projectId ?? "") === (b.projectId ?? "");
+  for (let i = 0; i < live.length; i++)
+    for (let j = i + 1; j < live.length; j++) {
+      const a = live[i], b = live[j];
+      if (sameCluster(a, b) || !twin(a, b)) continue;
+      // già in cluster diversi: è una scelta esplicita, non si propone
+      if (a.haCluster.trim() && b.haCluster.trim()) continue;
+      const ia = ipsOf(a);
+      if ([...ipsOf(b)].some((ip) => ia.has(ip))) parent.set(find(a.id), find(b.id));
+    }
+  const full = new Map<string, Device[]>();
+  for (const d of live) full.set(find(d.id), [...(full.get(find(d.id)) ?? []), d]);
+  return [...full.values()].filter((g) => g.length > 1);
+}
+
 export function deviceWarnings(d: Device, all: Device[], today: string): string[] {
   const w: string[] = [];
   if (d.mgmtIp.trim() && !isIPv4(d.mgmtIp) && !isIPv6(d.mgmtIp)) w.push("IP di gestione non valido");
   const others = all.filter((o) => o.id !== d.id && o.status !== "retired");
-  if (d.mgmtIp.trim() && d.status !== "retired" && others.some((o) => o.mgmtIp.trim() && ipOnly(o.mgmtIp) === ipOnly(d.mgmtIp))) w.push("IP di gestione già usato da un altro dispositivo");
+  // apparati dello stesso cluster HA possono condividere gli indirizzi
+  const outside = others.filter((o) => !sameCluster(d, o));
+  if (d.mgmtIp.trim() && d.status !== "retired" && outside.some((o) => o.mgmtIp.trim() && ipOnly(o.mgmtIp) === ipOnly(d.mgmtIp))) w.push("IP di gestione già usato da un altro dispositivo");
   if (d.status !== "retired") {
     const mine = d.interfaces.map((i) => ipOnly(i.ip)).filter(Boolean);
-    const theirs = new Set(others.flatMap((o) => [ipOnly(o.mgmtIp), ...o.interfaces.map((i) => ipOnly(i.ip))]).filter(Boolean));
+    const theirs = new Set(outside.flatMap((o) => [ipOnly(o.mgmtIp), ...o.interfaces.map((i) => ipOnly(i.ip))]).filter(Boolean));
     const dup = mine.filter((ip) => theirs.has(ip));
     if (dup.length) w.push(`IP già usati da altri dispositivi: ${[...new Set(dup)].join(", ")}`);
     if (d.interfaces.some((i) => i.ip.trim() && !isIPv4(i.ip) && !isIPv6(i.ip))) w.push("Una interfaccia ha un IP non valido");
@@ -247,6 +325,7 @@ export const CSV_COLUMNS: { key: keyof Device; label: string }[] = [
   { key: "firmware", label: "Firmware" },
   { key: "location", label: "Sede/Rack" },
   { key: "role", label: "Ruolo" },
+  { key: "haCluster", label: "Cluster HA" },
   { key: "url", label: "URL" },
   { key: "supportUntil", label: "Fine supporto" },
   { key: "projectId", label: "Progetto" },
@@ -259,7 +338,6 @@ const cell = (v: string, sep: string) => (/["\n\r]/.test(v) || v.includes(sep) ?
 export function devicesToCsv(devices: Device[], projectName: (id?: string) => string, withPasswords = false): string {
   const sep = ";";
   const credCols = withPasswords ? ["Utente SSH", "Password SSH", "Porta SSH"] : ["Utente SSH", "Porta SSH"];
-  const kindLabel = (k: DeviceKind) => DEVICE_KINDS.find((x) => x.id === k)?.label ?? k;
   const statusLabel = (k: DeviceStatus) => DEVICE_STATUS.find((x) => x.id === k)?.label ?? k;
   const rows = devices.map((d) =>
     CSV_COLUMNS.map(({ key }) => {
@@ -321,11 +399,11 @@ const HEADER_ALIASES: Record<string, keyof Device> = {
   "ip gestione": "mgmtIp", ip: "mgmtIp", "mgmt ip": "mgmtIp", "management ip": "mgmtIp", "indirizzo ip": "mgmtIp",
   "altri ip": "interfaces", interfacce: "interfaces", interfaces: "interfaces", indirizzi: "interfaces", vlan: "vlans", vlans: "vlans", firmware: "firmware", versione: "firmware", os: "firmware", version: "firmware",
   "sede/rack": "location", sede: "location", rack: "location", location: "location", posizione: "location",
-  ruolo: "role", role: "role", url: "url", "fine supporto": "supportUntil", eos: "supportUntil", "end of support": "supportUntil",
+  ruolo: "role", role: "role", "cluster ha": "haCluster", cluster: "haCluster", ha: "haCluster", "ha cluster": "haCluster", url: "url", "fine supporto": "supportUntil", eos: "supportUntil", "end of support": "supportUntil",
   progetto: "projectId", project: "projectId", note: "notes", notes: "notes",
 };
 
-const KIND_WORDS: [RegExp, DeviceKind][] = [
+const KIND_WORDS: [RegExp, BuiltinKind][] = [
   [/firewall|fortigate|palo|asa|fw/i, "firewall"],
   [/switch|sw\b|catalyst|nexus|aruba cx/i, "switch"],
   [/router|isr|asr|mx\d/i, "router"],
@@ -334,6 +412,15 @@ const KIND_WORDS: [RegExp, DeviceKind][] = [
   [/server|vm|esx|host/i, "server"],
   [/storage|nas|san/i, "storage"],
 ];
+
+/** Categoria da un testo libero (nome o id della categoria, oppure parole come «FortiGate», «Catalyst»). */
+export function kindFromText(text: string, model = ""): DeviceKind {
+  const t = text.trim().toLowerCase();
+  const exact = kinds.find((k) => k.label.toLowerCase() === t || k.id === t);
+  if (exact) return exact.id;
+  const guess = KIND_WORDS.find(([re]) => re.test(`${text} ${model}`))?.[1];
+  return guess && kinds.some((k) => k.id === guess) ? guess : "other";
+}
 
 /** Converte le righe CSV in dispositivi (intestazioni in italiano o inglese, ordine libero). */
 export function devicesFromCsv(text: string, projectIdByName: (name: string) => string | undefined): Partial<Device>[] {
@@ -350,7 +437,7 @@ export function devicesFromCsv(text: string, projectIdByName: (name: string) => 
     const credentials: DeviceCredential[] = cred.user || cred.pass ? [{ id: newId(), label: "", kind: "ssh", username: cred.user ?? "", password: cred.pass ?? "", port: Number(cred.port) || 22, notes: "" }] : [];
     const interfaces = d.interfaces ? parseIfaceList(d.interfaces) : undefined;
     delete d.interfaces;
-    const kind = DEVICE_KINDS.find((k) => k.label.toLowerCase() === (d.kind ?? "").toLowerCase() || k.id === d.kind)?.id ?? KIND_WORDS.find(([re]) => re.test(`${d.kind ?? ""} ${d.model ?? ""}`))?.[1] ?? "other";
+    const kind = kindFromText(d.kind ?? "", d.model ?? "");
     const status = DEVICE_STATUS.find((k) => k.label.toLowerCase() === (d.status ?? "").toLowerCase() || k.id === d.status)?.id ?? "active";
     let supportUntil = d.supportUntil;
     const it = supportUntil && /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(supportUntil);

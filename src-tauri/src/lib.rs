@@ -987,6 +987,12 @@ pub fn run() {
         })
         .setup(|app| {
             let handle = app.handle().clone();
+            // icona esplicita su tutte le finestre: la barra delle applicazioni la mostra anche se la cache di Windows è vecchia
+            if let Ok(icon) = tauri::image::Image::from_bytes(include_bytes!("../icons/128x128@2x.png")) {
+                for w in handle.webview_windows().values() {
+                    let _ = w.set_icon(icon.clone());
+                }
+            }
             build_tray(&handle)?;
             // Blocco appunti: torna dov'era e, se era aperto, si riapre (anche con avvio ridotto a icona)
             if let Some(st) = read_config(&handle).get("notepad").and_then(|v| serde_json::from_value::<NotepadState>(v.clone()).ok()) {

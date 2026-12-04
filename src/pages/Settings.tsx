@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { AlertTriangle, Archive, Bell, CheckCircle2, Cloud, Download, FolderOpen, HardDrive, Keyboard, Palette, RefreshCw, RotateCcw, Settings as SettingsIcon, ShieldCheck, Trash2, GraduationCap, Sparkles } from "lucide-react";
+import { AlertTriangle, Archive, EthernetPort, Bell, CheckCircle2, Cloud, Download, FolderOpen, HardDrive, Keyboard, Palette, RefreshCw, RotateCcw, Settings as SettingsIcon, ShieldCheck, Trash2, GraduationCap, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { PageHeader } from "../components/Shell";
 import { SequenceEditor } from "../components/KeySequence";
@@ -8,6 +8,7 @@ import type { Settings } from "../core/types";
 import { asHubError, backend, type BackupInfo, type StorageStatus } from "../lib/backend";
 import { useHub } from "../store/hub";
 import { SecuritySettings } from "./Vault";
+import { DeviceKindsSettings } from "../components/DeviceKindsSettings";
 import { toast, useUi } from "../store/ui";
 import { autoUpdateEnabled, setAutoUpdate, useUpdater } from "../lib/updater";
 
@@ -374,6 +375,9 @@ export function SettingsPage() {
             ))}
             </div>
           </div>
+        </Section>
+        <Section icon={<EthernetPort size={16} />} title="Categorie dei dispositivi" description="Le categorie dell'inventario dispositivi: rinominale, cambia icona e ordine, aggiungine di nuove. Eliminandone una, i suoi dispositivi passano a un'altra categoria.">
+          <DeviceKindsSettings />
         </Section>
         <SystemSection />
         <UpdatesSection />

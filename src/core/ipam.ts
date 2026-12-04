@@ -3,7 +3,7 @@
  * Calcola occupazione, indirizzi liberi, conflitti e sottoreti «scoperte» (usate ma non definite).
  */
 import { nowLocal } from "./dates";
-import { deviceAddresses, type Device, type IfaceRole } from "./devices";
+import { deviceAddresses, ipOwner, type Device, type IfaceRole } from "./devices";
 import { newId } from "./ids";
 import { cidr as fmtCidr, inSubnet, ipv4, maskOf, parseIPv4, subnetInfo } from "./subnet";
 import type { Base } from "./types";
@@ -72,6 +72,8 @@ export interface IpUse {
   vlan: string;
   peer: string;
   prefix?: number;
+  /** dispositivo o cluster HA che possiede l'indirizzo (stesso proprietario: nessun conflitto) */
+  owner?: string;
 }
 
 export interface SubnetReport {
@@ -113,7 +115,7 @@ export function collectUses(devices: Device[]): (IpUse & { prefix: number })[] {
     for (const a of deviceAddresses(d)) {
       const p = parseHostCidr(a.ip);
       if (!p) continue;
-      out.push({ ip: p.ip, prefix: p.prefix, deviceId: d.id, deviceName: d.name || ipv4(p.ip), iface: a.label, role: a.role, vlan: a.vlan, peer: a.peer });
+      out.push({ ip: p.ip, prefix: p.prefix, deviceId: d.id, deviceName: d.name || ipv4(p.ip), owner: ipOwner(d), iface: a.label, role: a.role, vlan: a.vlan, peer: a.peer });
     }
   }
   return out;
@@ -157,9 +159,7 @@ export function ipamReport(subnets: IpSubnet[], devices: Device[]): SubnetReport
       }
     }
     all.sort((x, y) => x.ip - y.ip);
-    const count = new Map<number, number>();
-    for (const u of all) count.set(u.ip, (count.get(u.ip) ?? 0) + 1);
-    const conflicts = [...count.entries()].filter(([, n]) => n > 1).map(([ip]) => ip);
+    const conflicts = conflictIps(all);
     const dhcp = b.sn?.dhcp ? parseRange(b.sn.dhcp, b.network, b.prefix) : undefined;
     const usedSet = new Set(all.filter((u) => u.ip >= info.firstHost && u.ip <= info.lastHost).map((u) => u.ip));
     const freeRanges: { from: number; to: number }[] = [];
@@ -206,10 +206,22 @@ export function ipamReport(subnets: IpSubnet[], devices: Device[]): SubnetReport
 /** Primo indirizzo libero della sottorete (fuori DHCP), o null. */
 export const firstFree = (r: SubnetReport): number | null => r.freeRanges[0]?.from ?? null;
 
-/** Tutti gli IP duplicati tra i dispositivi (anche fuori dalle sottoreti definite). */
+/** IP usati da più «proprietari» distinti (lo stesso apparato o cluster HA non fa conflitto con sé stesso). */
+function conflictIps(uses: IpUse[]): number[] {
+  const owners = new Map<number, Set<string>>();
+  uses.forEach((u, i) => {
+    const set = owners.get(u.ip) ?? new Set<string>();
+    set.add(u.owner ?? `${u.role}:${i}`);
+    owners.set(u.ip, set);
+  });
+  return [...owners.entries()].filter(([, s]) => s.size > 1).map(([ip]) => ip);
+}
+
+/** Tutti gli IP duplicati tra i dispositivi (anche fuori dalle sottoreti definite), esclusi quelli condivisi in HA. */
 export function duplicateIps(devices: Device[]): Map<number, IpUse[]> {
+  const uses = collectUses(devices);
+  const bad = new Set(conflictIps(uses));
   const m = new Map<number, IpUse[]>();
-  for (const u of collectUses(devices)) m.set(u.ip, [...(m.get(u.ip) ?? []), u]);
-  for (const [k, v] of m) if (v.length < 2) m.delete(k);
+  for (const u of uses) if (bad.has(u.ip)) m.set(u.ip, [...(m.get(u.ip) ?? []), u]);
   return m;
 }

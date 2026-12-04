@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { blankEvent, blankTask, defaultSettings } from "./model";
+import { blankEvent, blankTask, defaultSettings, normalizeSettings } from "./model";
 import { nextOccurrence, occurrencesBetween } from "./recurrence";
 import { computeFocus, daysOverdue, dayLoad, isOverdue, overlapsOn } from "./selectors";
 import { buildSchedule, missedReminders } from "./schedule";
@@ -94,5 +94,13 @@ describe("statistiche e intelligenza", () => {
   it("ricerca senza accenti", () => {
     const t = blankTask({ title: "Università: piano di studi" });
     expect(searchAll("universita piano", { tasks: [t], projects: [], notes: [], events: [], inbox: [] })).toHaveLength(1);
+  });
+});
+
+describe("impostazioni: categorie dei dispositivi", () => {
+  it("predefinite, uniche e con «Altro» sempre presente", () => {
+    expect(normalizeSettings({}).deviceKinds.map((k) => k.id)).toContain("switch");
+    const k = normalizeSettings({ deviceKinds: [{ id: "lb", label: "LB", icon: "scale" }, { id: "lb", label: "doppio" }, { id: "", label: "x" }] }).deviceKinds;
+    expect(k.map((x) => x.id)).toEqual(["lb", "other"]);
   });
 });

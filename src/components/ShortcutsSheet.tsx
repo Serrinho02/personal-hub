@@ -72,6 +72,16 @@ function groups(capture: string): Group[] {
       ],
     },
     {
+      title: "Inventario dispositivi",
+      items: [
+        { keys: "Clic sulla casella", label: "Seleziona più dispositivi per le azioni di gruppo" },
+        { keys: "Maiusc+clic", label: "Seleziona un intervallo" },
+        { keys: "Ctrl+clic sulla riga", label: "Aggiungi o togli dalla selezione senza aprire" },
+        { keys: "Spazio / Ctrl+A", label: "Seleziona la riga attiva, oppure tutte quelle in elenco" },
+        { keys: "Esc", label: "Togli la selezione" },
+      ],
+    },
+    {
       title: "Diagrammi",
       items: [
         { keys: "Ctrl+C / Ctrl+V", label: "Copia e incolla gli elementi" },

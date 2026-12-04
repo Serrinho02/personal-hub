@@ -1,14 +1,15 @@
 import clsx from "clsx";
 import { ArrowDown, ArrowUp, Copy, CopyPlus, Download, EthernetPort, ExternalLink, MoreHorizontal, Plus, Radio, Search, Trash2, TriangleAlert, Upload , CheckSquare, FileText, Link2, Workflow , SquareTerminal , Braces } from "lucide-react";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { todayISO } from "../core/dates";
-import { addressText, blankDevice, CSV_COLUMNS, DEVICE_KINDS, DEVICE_STATUS, deviceWarnings, ipKey, ipOnly, isIPv4, type Device, type DeviceKind } from "../core/devices";
+import { addressText, blankDevice, CSV_COLUMNS, DEVICE_STATUS, kindDef, deviceWarnings, haCandidates, ipClashes, ipKey, ipOnly, isIPv4, suggestClusterName, type Device, type DeviceKind } from "../core/devices";
 import { projectOptions, withDescendants } from "../core/projectTree";
 import { norm } from "../core/search";
 import { asHubError, backend } from "../lib/backend";
 import { list, useHub } from "../store/hub";
 import { toast, useUi } from "../store/ui";
-import { KIND_ICON } from "./DeviceIcons";
+import { KindIcon, useDeviceKinds } from "./DeviceIcons";
+import { BulkBar } from "./DeviceBulk";
 import { CredentialsEditor, InterfacesEditor, useCredentialsAllowed } from "./DeviceDetails";
 import { connectSsh } from "../lib/ssh";
 import { exportInventory, importInventory, importSummary, ioError } from "../lib/inventoryIO";
@@ -28,6 +29,10 @@ export function DeviceInventory({ projectId, openId }: { projectId?: string; ope
   const [showRetired, setShowRetired] = useState(false);
   const [sort, setSort] = useState<{ key: SortKey; dir: 1 | -1 }>({ key: "name", dir: 1 });
   const [editing, setEditing] = useState<Device | null>(null);
+  // selezione multipla: clic sulla casella, Maiusc+clic per un intervallo, Ctrl+clic sulla riga
+  const [sel, setSel] = useState<Set<string>>(() => new Set());
+  const anchor = useRef<string | null>(null);
+  const kinds = useDeviceKinds();
   const today = todayISO();
   useEffect(() => {
     if (openId && devicesMap[openId]) setEditing(devicesMap[openId]);
@@ -50,13 +55,70 @@ export function DeviceInventory({ projectId, openId }: { projectId?: string; ope
     return m;
   }, [inScope, showRetired]);
   const retired = inScope.filter((d) => d.status === "retired").length;
+  // la selezione tiene solo dispositivi che esistono ancora
+  useEffect(() => {
+    setSel((s) => {
+      const keep = [...s].filter((id) => devicesMap[id]);
+      return keep.length === s.size ? s : new Set(keep);
+    });
+  }, [devicesMap]);
+  const selected = useMemo(() => [...sel].map((id) => devicesMap[id]).filter(Boolean), [sel, devicesMap]);
+  const visibleSel = rows.filter((d) => sel.has(d.id)).length;
+  const allOn = rows.length > 0 && visibleSel === rows.length;
+  const toggleOne = (id: string, e?: { shiftKey: boolean }) => {
+    setSel((s) => {
+      const n = new Set(s);
+      const on = !s.has(id);
+      if (e?.shiftKey && anchor.current && anchor.current !== id) {
+        const a = rows.findIndex((d) => d.id === anchor.current);
+        const b = rows.findIndex((d) => d.id === id);
+        if (a >= 0 && b >= 0) {
+          for (const d of rows.slice(Math.min(a, b), Math.max(a, b) + 1)) on ? n.add(d.id) : n.delete(d.id);
+          return n;
+        }
+      }
+      on ? n.add(id) : n.delete(id);
+      return n;
+    });
+    anchor.current = id;
+  };
+  const toggleAll = () =>
+    setSel((s) => {
+      const n = new Set(s);
+      if (allOn) rows.forEach((d) => n.delete(d.id));
+      else rows.forEach((d) => n.add(d.id));
+      return n;
+    });
+  const clearSel = () => setSel(new Set());
+  useEffect(() => {
+    if (!sel.size) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || document.querySelector("[aria-modal=true]")) return;
+      const t = e.target as HTMLElement;
+      if (t.closest("input,textarea,select")) return;
+      setSel(new Set());
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [sel.size]);
   const warnCount = inScope.filter((d) => deviceWarnings(d, all, today).length).length;
+  // coppie che condividono IP ed hanno stesso modello: probabilmente in alta affidabilità
+  const haGroups = useMemo(() => haCandidates(all).filter((g) => g.some((d) => inScope.includes(d))), [all, inScope]);
+  const groupInHa = async (groups: Device[][]) => {
+    const st = useHub.getState();
+    for (const g of groups) {
+      const name = suggestClusterName(g);
+      for (const d of g) if (d.haCluster !== name) await st.updateDevice(d.id, { haCluster: name });
+    }
+    toast("success", groups.length === 1 ? `Cluster HA «${suggestClusterName(groups[0])}» creato` : `${groups.length} cluster HA creati`);
+  };
 
   const confirm = useUi((s) => s.confirm);
   const credsAllowed = useCredentialsAllowed();
   const subnetsMap = useHub((s) => s.subnets);
-  const exportAs = async (kind: "csv" | "json") => {
-    const hasPw = rows.some((d) => d.credentials.some((c) => c.password));
+  const exportAs = async (kind: "csv" | "json", only?: Device[]) => {
+    const items = only ?? rows;
+    const hasPw = items.some((d) => d.credentials.some((c) => c.password));
     const withPasswords =
       hasPw &&
       (await confirm({
@@ -65,10 +127,12 @@ export function DeviceInventory({ projectId, openId }: { projectId?: string; ope
         confirmLabel: "Includi le password",
         cancelLabel: "Esporta senza password",
       }));
-    const scopeSubnets = list(subnetsMap).filter((x) => !scope || (x.projectId && scope.includes(x.projectId)));
+    // con una selezione, il JSON porta solo le sottoreti dei loro progetti
+    const projs = only ? new Set(only.map((d) => d.projectId).filter(Boolean)) : null;
+    const scopeSubnets = list(subnetsMap).filter((x) => (projs ? !!x.projectId && projs.has(x.projectId) : !scope || (x.projectId && scope.includes(x.projectId))));
     try {
-      const name = `inventario${projectId && projects[projectId] ? "-" + projects[projectId].name.replace(/[^\w-]+/g, "_") : ""}-${today}`;
-      if (await exportInventory(kind, rows, scopeSubnets, name, withPasswords)) toast("success", kind === "csv" ? `${rows.length} dispositivi esportati` : `${rows.length} dispositivi e ${scopeSubnets.length} sottoreti esportati`);
+      const name = `inventario${projectId && projects[projectId] ? "-" + projects[projectId].name.replace(/[^\w-]+/g, "_") : ""}${only ? "-selezione" : ""}-${today}`;
+      if (await exportInventory(kind, items, scopeSubnets, name, withPasswords)) toast("success", kind === "csv" ? `${items.length} dispositivi esportati` : `${items.length} dispositivi e ${scopeSubnets.length} sottoreti esportati`);
     } catch (e) {
       toast("error", ioError(e));
     }
@@ -109,17 +173,39 @@ export function DeviceInventory({ projectId, openId }: { projectId?: string; ope
           <KindPill active={!kind} onClick={() => setKind("")}>
             Tutti <span className="opacity-60 tabular">{[...counts.values()].reduce((a, b) => a + b, 0)}</span>
           </KindPill>
-          {DEVICE_KINDS.filter((k) => counts.get(k.id)).map((k) => (
-            <KindPill key={k.id} active={kind === k.id} onClick={() => setKind(kind === k.id ? "" : k.id)}>
-              {KIND_ICON[k.id]({ size: 12 })} {k.label} <span className="opacity-60 tabular">{counts.get(k.id)}</span>
-            </KindPill>
-          ))}
+          {[...kinds.map((k) => k.id), ...[...counts.keys()].filter((id) => !kinds.some((k) => k.id === id))]
+            .filter((id) => counts.get(id))
+            .map((id) => (
+              <KindPill key={id} active={kind === id} onClick={() => setKind(kind === id ? "" : id)}>
+                <KindIcon kind={id} size={12} /> {kindDef(id).label} <span className="opacity-60 tabular">{counts.get(id)}</span>
+              </KindPill>
+            ))}
         </div>
         <span className="flex-1" />
         {warnCount > 0 && (
           <span className="flex items-center gap-1 text-[12px] text-amber-600" title="Dispositivi con IP duplicati o non validi, hostname/seriali duplicati o supporto scaduto">
             <TriangleAlert size={13} /> {warnCount} da controllare
           </span>
+        )}
+        {haGroups.length > 0 && (
+          <div role="status" aria-label="Possibili coppie HA" className="order-last flex w-full flex-wrap items-center gap-2 rounded-xl border border-accent/25 bg-accent-soft/60 px-3 py-2 text-[12.5px]">
+            <span className="flex h-6 items-center rounded-md bg-accent px-1.5 text-[10.5px] font-bold tracking-wide text-white">HA</span>
+            <span className="min-w-0 flex-1">
+              {haGroups.length === 1 ? (
+                <>
+                  <b>{haGroups[0].map((d) => d.name || d.mgmtIp).join(" + ")}</b> condividono degli IP e sono lo stesso modello: sono un cluster in alta affidabilità?
+                </>
+              ) : (
+                <>
+                  <b>{haGroups.length} coppie</b> di apparati uguali condividono degli IP ({haGroups.map((g) => g.map((d) => d.name || d.mgmtIp).join(" + ")).join(" · ")}): sono cluster in alta affidabilità?
+                </>
+              )}{" "}
+              <span className="text-muted">Gli IP condivisi nello stesso cluster non vengono più segnalati.</span>
+            </span>
+            <Button size="sm" variant="primary" onClick={() => void groupInHa(haGroups)}>
+              {haGroups.length === 1 ? "Sì, raggruppa in HA" : "Sì, raggruppa tutte"}
+            </Button>
+          </div>
         )}
         <Menu
           align="right"
@@ -176,6 +262,9 @@ export function DeviceInventory({ projectId, openId }: { projectId?: string; ope
           <table className="w-full min-w-[900px] border-collapse text-[13px]">
             <thead className="border-b border-line text-[11.5px] font-semibold uppercase tracking-[0.05em] text-muted">
               <tr>
+                <th className="w-9 py-2 pl-3 pr-0">
+                  <Check checked={allOn} mixed={!allOn && visibleSel > 0} onChange={toggleAll} label={allOn ? "Deseleziona tutti" : "Seleziona tutti quelli in elenco"} />
+                </th>
                 <Th k="name">Hostname</Th>
                 <Th k="mgmtIp">IP gestione</Th>
                 <Th k="model">Modello</Th>
@@ -198,17 +287,37 @@ export function DeviceInventory({ projectId, openId }: { projectId?: string; ope
                     key={d.id}
                     data-device={d.id}
                     tabIndex={0}
-                    onClick={() => setEditing(d)}
-                    onKeyDown={(e) => e.key === "Enter" && setEditing(d)}
-                    className={clsx("group cursor-pointer border-b border-line/70 last:border-0 hover:bg-panel-2 focus-visible:bg-accent-soft focus-visible:outline-none", d.status === "retired" && "opacity-55")}
+                    aria-selected={sel.has(d.id)}
+                    onClick={(e: MouseEvent) => {
+                      // con Ctrl/Maiusc, o se c'è già una selezione, il clic seleziona invece di aprire
+                      if (e.ctrlKey || e.metaKey || e.shiftKey) return toggleOne(d.id, e);
+                      setEditing(d);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
+                      if (e.key === "Enter") setEditing(d);
+                      else if (e.key === " ") (e.preventDefault(), toggleOne(d.id, e));
+                      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") (e.preventDefault(), toggleAll());
+                    }}
+                    className={clsx("group cursor-pointer select-none border-b border-line/70 last:border-0 focus-visible:outline-none", sel.has(d.id) ? "bg-accent-soft/60 hover:bg-accent-soft" : "hover:bg-panel-2 focus-visible:bg-accent-soft", d.status === "retired" && "opacity-55")}
                   >
+                    <td className="w-9 py-2 pl-3 pr-0" onClick={(e) => (e.stopPropagation(), toggleOne(d.id, e))}>
+                      <Check checked={sel.has(d.id)} onChange={() => undefined} label={`Seleziona ${d.name || d.mgmtIp || "dispositivo"}`} tabIndex={-1} stop={false} />
+                    </td>
                     <td className="px-3 py-2">
                       <div className="flex items-center gap-2">
-                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent" title={DEVICE_KINDS.find((k) => k.id === d.kind)?.label}>
-                          {KIND_ICON[d.kind]({ size: 14 })}
+                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-accent-soft text-accent" title={kindDef(d.kind).label}>
+                          <KindIcon kind={d.kind} size={14} />
                         </span>
                         <div className="min-w-0">
-                          <div className="truncate font-semibold">{d.name || <span className="text-faint">senza nome</span>}</div>
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate font-semibold">{d.name || <span className="text-faint">senza nome</span>}</span>
+                            {d.haCluster && (
+                              <span title={`Cluster HA «${d.haCluster}»: con ${all.filter((o) => o.id !== d.id && o.haCluster === d.haCluster && (o.projectId ?? "") === (d.projectId ?? "")).map((o) => o.name).join(", ") || "nessun altro apparato"}`} className="shrink-0 rounded bg-accent-soft px-1 text-[10px] font-bold tracking-wide text-accent">
+                                HA
+                              </span>
+                            )}
+                          </div>
                           {d.role && <div className="truncate text-[11.5px] text-muted">{d.role}</div>}
                         </div>
                         {warn.length > 0 && (
@@ -273,7 +382,7 @@ export function DeviceInventory({ projectId, openId }: { projectId?: string; ope
               })}
               {rows.length === 0 && (
                 <tr>
-                  <td colSpan={9} className="px-3 py-8 text-center text-muted">
+                  <td colSpan={10} className="px-3 py-8 text-center text-muted">
                     Nessun dispositivo corrisponde alla ricerca.
                   </td>
                 </tr>
@@ -282,6 +391,7 @@ export function DeviceInventory({ projectId, openId }: { projectId?: string; ope
           </table>
         </div>
       )}
+      {selected.length > 0 && <BulkBar selected={selected} hidden={selected.length - visibleSel} onClear={clearSel} onExport={(k) => void exportAs(k, selected)} />}
       {editing && <DeviceEditor key={editing.id} device={editing} onClose={() => setEditing(null)} onDuplicate={(d) => setEditing(d)} />}
     </div>
   );
@@ -290,6 +400,25 @@ export function DeviceInventory({ projectId, openId }: { projectId?: string; ope
 function openWeb(d: Device) {
   const url = d.url.trim() || (d.mgmtIp ? `https://${ipOnly(d.mgmtIp)}` : "");
   if (url) backend().openUrl(url).catch((e) => toast("error", asHubError(e).message));
+}
+
+/** Casella di selezione (anche «parziale» per l'intestazione). */
+function Check({ checked, mixed, onChange, label, tabIndex, stop = true }: { checked: boolean; mixed?: boolean; onChange: () => void; label: string; tabIndex?: number; stop?: boolean }) {
+  return (
+    <input
+      type="checkbox"
+      aria-label={label}
+      title={label}
+      tabIndex={tabIndex}
+      checked={checked}
+      ref={(el) => {
+        if (el) el.indeterminate = !!mixed;
+      }}
+      onChange={onChange}
+      onClick={(e) => stop && e.stopPropagation()}
+      className="h-4 w-4 cursor-pointer accent-[var(--accent)] align-middle"
+    />
+  );
 }
 
 function RowBtn({ title, onClick, children }: { title: string; onClick: () => void; children: ReactNode }) {
@@ -320,6 +449,7 @@ function KindPill({ active, onClick, children }: { active: boolean; onClick: () 
 }
 
 function DeviceEditor({ device, onClose, onDuplicate }: { device: Device; onClose: () => void; onDuplicate: (d: Device) => void }) {
+  const kinds = useDeviceKinds();
   const projects = useHub((s) => s.projects);
   const devices = useHub((s) => s.devices);
   const confirm = useUi((s) => s.confirm);
@@ -328,9 +458,15 @@ function DeviceEditor({ device, onClose, onDuplicate }: { device: Device; onClos
   const [tab, setTab] = useState<"general" | "ifaces" | "creds" | "refs">("general");
   const credsAllowed = useCredentialsAllowed();
   const set = (patch: Partial<Device>) => setD((x) => ({ ...x, ...patch }));
-  const warnings = deviceWarnings(d, list(devices), todayISO());
+  // apparati da mettere nello stesso cluster al salvataggio (già considerati negli avvisi)
+  const [haPeers, setHaPeers] = useState<string[]>([]);
+  const others = list(devices).map((o) => (haPeers.includes(o.id) && d.haCluster.trim() ? { ...o, haCluster: d.haCluster, projectId: o.projectId ?? d.projectId } : o));
+  const warnings = deviceWarnings(d, others, todayISO());
   const vendors = useMemo(() => [...new Set([...list(devices).map((x) => x.vendor).filter(Boolean), ...COMMON_VENDORS])], [devices]);
   const ipBad = d.mgmtIp.trim() !== "" && warnings.includes("IP di gestione non valido");
+  const clashes = ipClashes(d, others);
+  const clusters = useMemo(() => [...new Set(list(devices).map((x) => x.haCluster).filter(Boolean))].sort(), [devices]);
+  const clusterMates = list(devices).filter((o) => o.id !== d.id && d.haCluster.trim() && o.haCluster.trim().toLowerCase() === d.haCluster.trim().toLowerCase() && (o.projectId ?? "") === (d.projectId ?? ""));
 
   const save = async () => {
     if (!d.name.trim() && !d.mgmtIp.trim()) return toast("error", "Indica almeno l'hostname o l'IP di gestione");
@@ -340,6 +476,7 @@ function DeviceEditor({ device, onClose, onDuplicate }: { device: Device; onClos
     const st = useHub.getState();
     if (isNew) await st.addDevice({ ...clean, rev: 0 });
     else await st.updateDevice(d.id, clean);
+    if (clean.haCluster) for (const id of haPeers) if (st.devices[id] && st.devices[id].haCluster !== clean.haCluster) await st.updateDevice(id, { haCluster: clean.haCluster, projectId: st.devices[id].projectId ?? clean.projectId });
     onClose();
   };
   const TabBtn = ({ id, label, count }: { id: typeof tab; label: string; count?: number }) => (
@@ -411,11 +548,12 @@ function DeviceEditor({ device, onClose, onDuplicate }: { device: Device; onClos
         <div className="grid grid-cols-2 gap-2">
           <Field label="Tipo">
             <Select value={d.kind} onChange={(e) => set({ kind: e.target.value as DeviceKind })}>
-              {DEVICE_KINDS.map((k) => (
+              {kinds.map((k) => (
                 <option key={k.id} value={k.id}>
                   {k.label}
                 </option>
               ))}
+              {!kinds.some((k) => k.id === d.kind) && <option value={d.kind}>{d.kind} (categoria eliminata)</option>}
             </Select>
           </Field>
           <Field label="Stato">
@@ -465,6 +603,14 @@ function DeviceEditor({ device, onClose, onDuplicate }: { device: Device; onClos
         <Field label="Ruolo">
           <Input value={d.role} onChange={(e) => set({ role: e.target.value })} placeholder="es. core, accesso piano 2, FW inner" />
         </Field>
+        <Field label="Cluster HA" hint={d.haCluster ? (clusterMates.length || haPeers.length ? `Insieme a ${[...clusterMates.map((o) => o.name), ...haPeers.map((id) => devices[id]?.name).filter((n) => n && !clusterMates.some((o) => o.name === n))].join(", ")}: possono condividere IP (cluster, management)` : "Dai lo stesso nome all'altro apparato della coppia") : "Apparati in alta affidabilità: stesso nome qui, così gli IP condivisi non risultano duplicati"}>
+          <Input list="ph-clusters" value={d.haCluster} onChange={(e) => set({ haCluster: e.target.value })} placeholder="es. FW-MI (vuoto se non è in HA)" className="font-mono" />
+          <datalist id="ph-clusters">
+            {clusters.map((c) => (
+              <option key={c} value={c} />
+            ))}
+          </datalist>
+        </Field>
         <Field label="Sede / edificio / rack">
           <Input value={d.location} onChange={(e) => set({ location: e.target.value })} placeholder="es. Milano · CED · Rack A3 U12" />
         </Field>
@@ -488,9 +634,23 @@ function DeviceEditor({ device, onClose, onDuplicate }: { device: Device; onClos
           <Textarea value={d.notes} onChange={(e) => set({ notes: e.target.value })} rows={3} placeholder="Contratto, referente, credenziali in KeePass alla voce…, particolarità della configurazione" />
         </Field>
         {warnings.filter((w) => w !== "IP di gestione non valido").length > 0 && (
-          <div className="col-span-2 flex items-start gap-2 rounded-lg bg-amber-500/10 px-3 py-2 text-[12.5px] text-amber-700 dark:text-amber-300">
+          <div className="col-span-2 flex flex-wrap items-start gap-2 rounded-lg bg-amber-500/10 px-3 py-2 text-[12.5px] text-amber-700 dark:text-amber-300">
             <TriangleAlert size={14} className="mt-0.5 shrink-0" />
-            {warnings.filter((w) => w !== "IP di gestione non valido").join(" · ")}
+            <span className="min-w-0 flex-1">{warnings.filter((w) => w !== "IP di gestione non valido").join(" · ")}</span>
+            {clashes.length > 0 && (
+              <Button
+                size="sm"
+                onClick={() => {
+                  const name = suggestClusterName([d, ...clashes]);
+                  set({ haCluster: name });
+                  setHaPeers(clashes.map((c) => c.id));
+                  toast("info", `Cluster HA «${name}» con ${clashes.map((c) => c.name).join(", ")}: si applica al salvataggio`);
+                }}
+                title="Gli IP in comune sono dovuti all'alta affidabilità: metti gli apparati nello stesso cluster HA"
+              >
+                È in HA con {clashes.map((c) => c.name || c.mgmtIp).join(", ")}
+              </Button>
+            )}
           </div>
         )}
         <button type="submit" hidden />

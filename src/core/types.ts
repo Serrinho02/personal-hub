@@ -1,4 +1,4 @@
-import type { Device } from "./devices";
+import type { Device, DeviceKindDef } from "./devices";
 import type { IpSubnet } from "./ipam";
 /** Data locale "YYYY-MM-DD". */
 export type ISODate = string;
@@ -238,6 +238,8 @@ export interface Settings {
   notepadNoteId?: string;
   /** Dispositivi creati dall'utente per l'editor di diagrammi. */
   customDevices: CustomDeviceDef[];
+  /** Categorie dei dispositivi dell'inventario (vuoto = predefinite). */
+  deviceKinds: DeviceKindDef[];
 }
 
 export interface CustomDeviceDef {

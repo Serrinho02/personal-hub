@@ -10,7 +10,7 @@ import type { Note } from "../../core/types";
 import { list, useHub } from "../../store/hub";
 import { useUi } from "../../store/ui";
 import { ipOnly, type DeviceKind } from "../../core/devices";
-import { KIND_ICON } from "../DeviceIcons";
+import { KindIcon as DeviceKindIcon } from "../DeviceIcons";
 
 /** Come aprire una pagina collegata (nella pagina Appunti o dentro un progetto). */
 export const NoteLinkContext = createContext<{ open: (id: string) => void } | null>(null);
@@ -39,7 +39,6 @@ function DeviceLinkView({ id, fallback }: { id: string; fallback: string }) {
   const device = useHub((s) => s.devices[id]);
   const navigate = useUi((s) => s.navigate);
   const title = device ? device.name || device.mgmtIp : fallback || "dispositivo";
-  const Icon = device ? KIND_ICON[device.kind] : KIND_ICON.other;
   return (
     <NodeViewWrapper
       as="span"
@@ -54,7 +53,7 @@ function DeviceLinkView({ id, fallback }: { id: string; fallback: string }) {
       className={clsx("hub-note-link is-device", !device && "is-missing")}
     >
       <span className="hub-note-link-icon" aria-hidden>
-        {Icon({ size: 12 })}
+        <DeviceKindIcon kind={device?.kind ?? "other"} size={12} />
       </span>
       {title}
       {device?.mgmtIp && <span className="hub-device-ip">{ipOnly(device.mgmtIp)}</span>}
@@ -104,7 +103,9 @@ const LinkMenu = forwardRef<LinkMenuHandle, { items: LinkItem[]; command: (i: Li
   const [sel, setSel] = useState(0);
   const listRef = useRef<HTMLDivElement>(null);
   useEffect(() => setSel(0), [items]);
-  useEffect(() => listRef.current?.querySelector(`[data-i="${sel}"]`)?.scrollIntoView({ block: "nearest" }), [sel]);
+  useEffect(() => {
+    listRef.current?.querySelector(`[data-i="${sel}"]`)?.scrollIntoView({ block: "nearest" });
+  }, [sel]);
   useImperativeHandle(ref, () => ({
     onKeyDown: (e) => {
       if (!items.length) return false;
@@ -129,7 +130,7 @@ const LinkMenu = forwardRef<LinkMenuHandle, { items: LinkItem[]; command: (i: Li
           onMouseDown={(e) => (e.preventDefault(), command(it))}
           className={clsx("flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left", i === sel && "bg-hover")}
         >
-          <span className={clsx("flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-line bg-panel-2 text-muted", it.ref === "device" && "border-accent/30 bg-accent-soft text-accent")}>{it.create ? <Plus size={13} /> : it.ref === "device" ? KIND_ICON[it.deviceKind ?? "other"]({ size: 12 }) : <KindIcon kind={it.kind} />}</span>
+          <span className={clsx("flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-line bg-panel-2 text-muted", it.ref === "device" && "border-accent/30 bg-accent-soft text-accent")}>{it.create ? <Plus size={13} /> : it.ref === "device" ? <DeviceKindIcon kind={it.deviceKind ?? "other"} size={12} /> : <KindIcon kind={it.kind} />}</span>
           <span className="min-w-0 flex-1">
             <span className="block truncate text-[13px]">{it.create ? <>Crea la pagina «{query.trim()}»</> : it.title}</span>
             {it.where && <span className="block truncate text-[11px] text-faint">{it.where}</span>}
