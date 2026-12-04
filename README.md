@@ -24,14 +24,29 @@ cargo test --manifest-path src-tauri/Cargo.toml   # test del core Rust (file, co
 npm run tauri build    # installer
 ```
 
-L'installer viene creato in:
+L'installer viene creato in `src-tauri/target/release/bundle/nsis/` (`…_x64-setup.exe`, consigliato:
+installazione per utente senza diritti di amministratore) e `src-tauri/target/release/bundle/msi/`.
 
-- `src-tauri/target/release/bundle/nsis/Personal Hub_1.0.0_x64-setup.exe` (consigliato, installazione per utente senza diritti di amministratore)
-- `src-tauri/target/release/bundle/msi/Personal Hub_1.0.0_x64_it-IT.msi`
+## Build automatica e aggiornamenti (GitHub)
 
-In alternativa, pubblicando il progetto su GitHub, il workflow `.github/workflows/build-windows.yml`
-compila l'installer a ogni push su `main` (scheda Actions › artefatto «personal-hub-windows») e lo allega
-alla Release quando ne pubblichi una.
+Il workflow `.github/workflows/build-windows.yml` parte a ogni caricamento su `main`:
+
+- se la **versione in `package.json` è nuova** (non esiste ancora il tag `vX.Y.Z`), compila, firma e
+  pubblica una **Release** con l'installer e `latest.json`: le app installate trovano l'aggiornamento da sole
+  (riquadro in basso a destra, oppure Impostazioni › Aggiornamenti › Controlla ora);
+- se la versione è la stessa, compila soltanto: l'installer si scarica da Actions › artefatto «personal-hub-windows».
+
+Configurazione una tantum, in GitHub › Settings › Secrets and variables › Actions › New repository secret:
+
+| Secret | Valore |
+| --- | --- |
+| `TAURI_SIGNING_PRIVATE_KEY` | il contenuto del file `personal-hub-updater.key` (chiave privata, da non caricare nel repository) |
+| `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | la password della chiave |
+
+La chiave pubblica corrispondente è già in `src-tauri/tauri.conf.json`: l'app installa solo
+aggiornamenti firmati con quella chiave. Per scaricare gli aggiornamenti senza login, le Release devono
+essere pubbliche (repository pubblico). Se perdi la chiave privata, genera una nuova coppia con
+`npx tauri signer generate`, sostituisci `pubkey` nella configurazione e reinstalla l'app a mano una volta.
 
 `npm run dev` apre un'anteprima nel browser con dati salvati nel browser stesso: serve solo per lo
 sviluppo dell'interfaccia, ed è segnalata da un banner.

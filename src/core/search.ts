@@ -1,6 +1,7 @@
 import type { Diagram, HubEvent, InboxItem, Note, Project, Task } from "./types";
+import type { Device } from "./devices";
 
-export type SearchKind = "task" | "project" | "note" | "event" | "inbox" | "diagram";
+export type SearchKind = "task" | "project" | "note" | "event" | "inbox" | "diagram" | "device";
 
 export interface SearchResult {
   kind: SearchKind;
@@ -11,11 +12,22 @@ export interface SearchResult {
   done?: boolean;
 }
 
+const normCache = new Map<string, string>();
 export function norm(s: string): string {
-  return s
+  // i testi lunghi (PDF, allegati) si normalizzano una volta sola
+  if (s.length > 2000) {
+    const hit = normCache.get(s);
+    if (hit !== undefined) return hit;
+  }
+  const out = s
     .toLowerCase()
     .normalize("NFD")
     .replace(/[̀-ͯ]/g, "");
+  if (s.length > 2000) {
+    if (normCache.size > 400) normCache.delete(normCache.keys().next().value!);
+    normCache.set(s, out);
+  }
+  return out;
 }
 
 function scoreText(fields: { text: string; weight: number }[], terms: string[]): number {
@@ -35,7 +47,7 @@ function scoreText(fields: { text: string; weight: number }[], terms: string[]):
 
 export function searchAll(
   query: string,
-  data: { tasks: Task[]; projects: Project[]; notes: Note[]; events: HubEvent[]; inbox: InboxItem[]; diagrams?: Diagram[] },
+  data: { tasks: Task[]; projects: Project[]; notes: Note[]; events: HubEvent[]; inbox: InboxItem[]; diagrams?: Diagram[]; devices?: Device[] },
   limit = 40,
 ): SearchResult[] {
   const terms = norm(query).split(/\s+/).filter(Boolean);
@@ -63,8 +75,13 @@ export function searchAll(
     if (s) out.push({ kind: "project", id: p.id, title: p.name, subtitle: "Progetto", score: s + 1 });
   }
   for (const n of data.notes) {
-    const s = scoreText([{ text: n.title, weight: 5 }, { text: n.body, weight: 1 }, { text: n.tags.join(" "), weight: 3 }], terms);
-    if (s) out.push({ kind: "note", id: n.id, title: n.title || n.body.slice(0, 60), subtitle: "Nota", score: s });
+    const s = scoreText([{ text: n.title, weight: 5 }, { text: n.body, weight: 1 }, { text: n.tags.join(" "), weight: 3 }, { text: n.fulltext ?? "", weight: 1 }], terms);
+    const kind = n.kind === "pdf" ? "PDF" : n.kind === "email" ? "Email" : n.kind === "folder" ? "Cartella" : "Nota";
+    if (s) out.push({ kind: "note", id: n.id, title: n.title || n.body.slice(0, 60), subtitle: kind, score: s });
+  }
+  for (const d of data.devices ?? []) {
+    const s = scoreText([{ text: d.name, weight: 6 }, { text: d.mgmtIp, weight: 5 }, { text: d.serial, weight: 4 }, { text: `${d.vendor} ${d.model}`, weight: 2 }, { text: `${d.interfaces.map((i) => `${i.ip} ${i.name} ${i.peer}`).join(" ")} ${d.location} ${d.role} ${d.vlans} ${d.notes}`, weight: 1 }], terms);
+    if (s) out.push({ kind: "device", id: d.id, title: d.name || d.mgmtIp, subtitle: ["Dispositivo", d.mgmtIp, d.model].filter(Boolean).join(" · "), score: s - (d.status === "retired" ? 2 : 0) });
   }
   for (const e of data.events) {
     const s = scoreText([{ text: e.title, weight: 5 }, { text: e.location, weight: 2 }, { text: e.notes, weight: 1 }], terms);

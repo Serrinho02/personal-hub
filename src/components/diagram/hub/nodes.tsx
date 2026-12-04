@@ -1,11 +1,11 @@
 import { BaseEdge, EdgeLabelRenderer, getBezierPath, getSmoothStepPath, getStraightPath, Handle, NodeResizer, Position, type Edge, type EdgeProps, type Node, type NodeProps } from "@xyflow/react";
 import clsx from "clsx";
 import { memo } from "react";
-import { Server } from "lucide-react";
+import { Link2, Server } from "lucide-react";
 import { deviceDef, ICON_CHOICES, type ShapeKind } from "./catalog";
 
 /** kind = chiave del catalogo, oppure "custom" con immagine importata o icona della raccolta. */
-export type DeviceData = { kind: string; label: string; sub?: string; color?: string; image?: string; icon?: string };
+export type DeviceData = { kind: string; label: string; sub?: string; color?: string; image?: string; icon?: string; /** collegato all'inventario: etichetta e dettagli si aggiornano da soli */ deviceId?: string };
 
 export const deviceColor = (d: DeviceData) => d.color ?? deviceDef(d.kind)?.color ?? "#64748b";
 export const deviceIcon = (d: DeviceData) => deviceDef(d.kind)?.icon ?? (d.icon ? ICON_CHOICES[d.icon] : undefined) ?? Server;
@@ -45,6 +45,11 @@ export const DeviceNodeView = memo(function DeviceNodeView({ data, selected }: N
         style={{ background: data.image ? "#ffffff" : `linear-gradient(160deg, ${tint(color, 16)}, ${tint(color, 7)})`, borderColor: tint(color, 38), color, ["--tw-ring-color" as string]: color }}
       >
         {data.image ? <img src={data.image} alt="" draggable={false} className="pointer-events-none h-[42px] w-[42px] object-contain" /> : <Icon size={27} strokeWidth={1.7} />}
+        {data.deviceId && (
+          <span title="Collegato all'inventario dispositivi" className="absolute -right-1.5 -top-1.5 flex h-[18px] w-[18px] items-center justify-center rounded-full border border-line bg-panel text-accent shadow-sm">
+            <Link2 size={10} strokeWidth={2.4} />
+          </span>
+        )}
         <Handles bottom={false} />
       </div>
       <div className="hub-halo max-w-[124px] text-center text-[12px] font-semibold leading-tight text-text">{data.label}</div>

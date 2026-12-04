@@ -9,7 +9,7 @@ import { asHubError, backend } from "../lib/backend";
 import { useHub } from "../store/hub";
 import { toast, useUi } from "../store/ui";
 
-const LABEL: Record<Collection, string> = { tasks: "Attività", projects: "Progetto", events: "Evento", notes: "Appunto", inbox: "Inbox", diagrams: "Diagramma" };
+const LABEL: Record<Collection, string> = { tasks: "Attività", projects: "Progetto", events: "Evento", notes: "Appunto", inbox: "Inbox", diagrams: "Diagramma", devices: "Dispositivo", subnets: "Sottorete" };
 
 function titleOf(c: Collection, item: Record<string, unknown>): string {
   const v = (item.title ?? item.name ?? item.text ?? "") as string;

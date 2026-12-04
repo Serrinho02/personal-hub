@@ -126,3 +126,45 @@ export function useMainEffects() {
     if (settings.shortcut !== "Ctrl+Alt+Space") backend().setShortcut(settings.shortcut).catch((e) => toast("warning", asHubError(e).message));
   }, [status]); // eslint-disable-line react-hooks/exhaustive-deps
 }
+
+/**
+ * Indicizza in sottofondo PDF ed email già presenti (testo per la ricerca), uno alla volta.
+ * Gli elementi nuovi vengono indicizzati già all'importazione.
+ */
+export function useFulltextIndexer() {
+  const notes = useHub((s) => s.notes);
+  const status = useHub((s) => s.status);
+  useEffect(() => {
+    if (status !== "ready") return;
+    const todo = list(notes).filter((n) => (n.kind === "pdf" || n.kind === "email") && n.file && n.fulltext === undefined && !tried.has(n.id));
+    if (!todo.length || running) return;
+    running = true;
+    const n = todo[0];
+    tried.add(n.id);
+    const t = window.setTimeout(async () => {
+      try {
+        const { readAttachment } = await import("./lib/files");
+        const { fileFulltext } = await import("./lib/textExtract");
+        const text = await fileFulltext(n.kind as "pdf" | "email", await readAttachment(n.file!.target), n.file!.name);
+        if (useHub.getState().notes[n.id]) await useHub.getState().updateNote(n.id, { fulltext: text });
+      } catch (e) {
+        // file illeggibile: si segna come indicizzato (vuoto) per non riprovare ogni volta; se i dati sono bloccati si riprova dopo
+        if (!/bloccat/i.test(asHubError(e).message) && useHub.getState().notes[n.id]) await useHub.getState().updateNote(n.id, { fulltext: "" }).catch(() => {});
+        else tried.delete(n.id);
+      } finally {
+        running = false;
+        // ridisegna per passare al successivo
+        useHub.setState({});
+      }
+    }, 1500);
+    return () => {
+      window.clearTimeout(t);
+      if (running) {
+        running = false;
+        tried.delete(n.id);
+      }
+    };
+  }, [notes, status]);
+}
+const tried = new Set<string>();
+let running = false;

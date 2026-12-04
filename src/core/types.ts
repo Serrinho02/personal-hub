@@ -1,3 +1,5 @@
+import type { Device } from "./devices";
+import type { IpSubnet } from "./ipam";
 /** Data locale "YYYY-MM-DD". */
 export type ISODate = string;
 /** Data e ora locali "YYYY-MM-DDTHH:mm". */
@@ -6,7 +8,7 @@ export type LocalDateTime = string;
 export type Priority = 0 | 1 | 2 | 3 | 4; // nessuna, bassa, media, alta, urgente
 export type TaskStatus = "todo" | "doing" | "waiting" | "done" | "cancelled";
 export type ProjectStatus = "planned" | "active" | "paused" | "done" | "archived";
-export type NoteKind = "note" | "meeting" | "reference" | "folder" | "pdf";
+export type NoteKind = "note" | "meeting" | "reference" | "folder" | "pdf" | "email";
 
 /** Annotazioni di un PDF, salvate a parte: il file originale non viene mai modificato. */
 export interface PdfAnnotation {
@@ -25,7 +27,7 @@ export interface PdfAnnotation {
   size?: number;
   createdAt: string;
 }
-export type Collection = "tasks" | "projects" | "events" | "notes" | "inbox" | "diagrams";
+export type Collection = "tasks" | "projects" | "events" | "notes" | "inbox" | "diagrams" | "devices" | "subnets";
 
 export interface Base {
   id: string;
@@ -163,6 +165,10 @@ export interface Note extends Base {
   /** per i PDF: il file allegato */
   file?: { target: string; name: string; size?: number };
   annotations?: PdfAnnotation[];
+  /** per PDF ed email: testo estratto (pagine del PDF, corpo e allegati dell'email) per la ricerca. Assente = da indicizzare. */
+  fulltext?: string;
+  /** per le email: dati di intestazione per elenco e ricerca (il messaggio completo è nel file) */
+  email?: { subject: string; from?: string; to?: string; date?: string; attachments?: number };
 }
 
 export interface InboxItem extends Base {
@@ -243,7 +249,7 @@ export interface CustomDeviceDef {
   icon?: string;
 }
 
-export type AnyItem = Task | Project | HubEvent | Note | InboxItem | Diagram;
+export type AnyItem = Task | Project | HubEvent | Note | InboxItem | Diagram | Device | IpSubnet;
 
 export interface CollectionMap {
   tasks: Task;
@@ -252,4 +258,6 @@ export interface CollectionMap {
   notes: Note;
   inbox: InboxItem;
   diagrams: Diagram;
+  devices: Device;
+  subnets: IpSubnet;
 }

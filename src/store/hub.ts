@@ -1,3 +1,5 @@
+import { blankSubnet, type IpSubnet } from "../core/ipam";
+import { blankDevice, type Device } from "../core/devices";
 /**
  * Store dei dati: caricato all'avvio dalla cartella, aggiornato in modo ottimistico
  * e sincronizzato tra le finestre tramite gli eventi del core.
@@ -54,11 +56,15 @@ export interface HubState extends Maps {
   addInbox(text: string, source: InboxItem["source"]): Promise<InboxItem | null>;
   addDiagram(partial: Partial<Diagram>): Promise<Diagram | null>;
   updateDiagram(id: string, patch: Partial<Diagram>): Promise<void>;
+  addDevice(partial: Partial<Device>): Promise<Device | null>;
+  updateDevice(id: string, patch: Partial<Device>): Promise<void>;
+  addSubnet(partial: Partial<IpSubnet>): Promise<IpSubnet | null>;
+  updateSubnet(id: string, patch: Partial<IpSubnet>): Promise<void>;
 
   updateSettings(patch: Partial<Settings>): Promise<void>;
 }
 
-const empty = (): Maps => ({ tasks: {}, projects: {}, events: {}, notes: {}, inbox: {}, diagrams: {} });
+const empty = (): Maps => ({ tasks: {}, projects: {}, events: {}, notes: {}, inbox: {}, diagrams: {}, devices: {}, subnets: {} });
 
 function toMaps(collections: Record<string, Record<string, unknown>[]>): Maps {
   const maps = empty();
@@ -355,6 +361,24 @@ export const useHub = create<HubState>((set, get) => ({
   async addDiagram(partial) {
     return get().save("diagrams", blankDiagram(partial));
   },
+  async addDevice(partial) {
+    return get().save("devices", blankDevice(partial));
+  },
+
+  async updateDevice(id, patch) {
+    const d = get().devices[id];
+    if (d) await get().save("devices", { ...d, ...patch });
+  },
+
+  async addSubnet(partial) {
+    return get().save("subnets", blankSubnet(partial));
+  },
+
+  async updateSubnet(id, patch) {
+    const x = get().subnets[id];
+    if (x) await get().save("subnets", { ...x, ...patch });
+  },
+
   async updateDiagram(id, patch) {
     const d = get().diagrams[id];
     if (d) await get().save("diagrams", { ...d, ...patch });

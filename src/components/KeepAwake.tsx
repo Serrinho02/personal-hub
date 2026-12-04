@@ -115,6 +115,29 @@ function Check({
   );
 }
 
+/** Avvii con un clic: fino alla pausa pranzo e fino a fine giornata. */
+const PRESETS = ["13:00", "18:00"];
+
+/** Stato attuale (per il pallino accanto al logo): aggiornato ogni pochi secondi. */
+export function useKeepAwakeActive(): boolean | null {
+  const [on, setOn] = useState<boolean | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const poll = () =>
+      backend()
+        .keepAwake("status")
+        .then((s) => alive && setOn(s.state === "running"))
+        .catch(() => alive && setOn(false));
+    poll();
+    const t = window.setInterval(poll, 4000);
+    return () => {
+      alive = false;
+      window.clearInterval(t);
+    };
+  }, []);
+  return on;
+}
+
 const MODES: { id: KeepAwakeConfig["mode"]; label: string; icon: ReactNode }[] =
   [
     { id: "infinite", label: "Infinito", icon: <InfinityIcon size={16} /> },
@@ -144,11 +167,12 @@ export function KeepAwakePanel({ onClose }: { onClose: () => void }) {
 
   const act = async (
     action: "start" | "pause" | "resume" | "stop" | "status",
+    override?: Partial<KeepAwakeConfig>,
   ) => {
     try {
       setErr(null);
-      const full = { ...cfg, startAt: scheduled ? startAt : null };
-      if (action === "start") setCfg({ startAt: full.startAt });
+      const full = { ...cfg, startAt: scheduled ? startAt : null, ...override };
+      if (action === "start") setCfg({ startAt: full.startAt, ...override });
       setSt(
         await backend().keepAwake(
           action,
@@ -267,6 +291,22 @@ export function KeepAwakePanel({ onClose }: { onClose: () => void }) {
                       : "Impedisce la sospensione del PC e lo spegnimento dello schermo."}
               </div>
             </div>
+
+            {!busy && (
+              <div className="flex flex-wrap items-center gap-2" aria-label="Avvio rapido">
+                <span className="text-[11.5px] font-semibold uppercase tracking-[0.08em] text-faint">Avvio rapido</span>
+                {PRESETS.map((t) => (
+                  <button
+                    key={t}
+                    type="button"
+                    onClick={() => (setScheduled(false), act("start", { mode: "until", until: t, startAt: null }))}
+                    className="flex h-8 items-center gap-1.5 rounded-full border border-line px-3 text-[12.5px] font-medium hover:border-accent hover:bg-accent-soft hover:text-accent"
+                  >
+                    <Play size={12} /> Fino alle {t}
+                  </button>
+                ))}
+              </div>
+            )}
 
             <fieldset
               disabled={busy}

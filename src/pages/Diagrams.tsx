@@ -1,6 +1,7 @@
+import { blobToDataUrl } from "../components/diagram/types";
 import { projectOptions } from "../core/projectTree";
 import clsx from "clsx";
-import { ArrowLeft, Check, ClipboardCopy, Copy, Download, FileDown, FileImage, FilePlus2, Loader2, MoreHorizontal, Network, NotebookPen, PenTool, Plus, Printer, Shapes, Trash2, Upload, Workflow } from "lucide-react";
+import { ArrowLeft, Check, ClipboardCopy, Copy, Download, FileDown, FileImage, FilePlus2, Loader2, MoreHorizontal, Network, NotebookPen, PenTool, Plus, Printer, Shapes, Trash2, Upload, Workflow, Presentation } from "lucide-react";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { DrawioCanvas } from "../components/diagram/DrawioCanvas";
 import { HubCanvas } from "../components/diagram/hub/HubCanvas";
@@ -356,6 +357,12 @@ export function DiagramEditorPage({ id }: { id: string }) {
       const n = await canvas.current!.native();
       if (await backend().exportBinary(`${name()}.${n.ext}`, utf8ToBase64(n.content), n.ext, n.label)) toast("success", "File esportato");
     });
+  const exportOffice = (kind: "pptx" | "vsdx") =>
+    run(kind === "pptx" ? "Esportazione PowerPoint" : "Esportazione Visio", async () => {
+      const blob = await canvas.current!.office!(kind);
+      const data = dataPart(await blobToDataUrl(blob));
+      if (await backend().exportBinary(`${name()}.${kind}`, data, kind, kind === "pptx" ? "Presentazione PowerPoint" : "Disegno Visio")) toast("success", kind === "pptx" ? "PowerPoint esportato: ogni elemento è modificabile" : "Visio esportato: ogni elemento è modificabile");
+    });
   const copyImage = () =>
     run("Copia", async () => {
       const png = await canvas.current!.png(false);
@@ -467,6 +474,16 @@ export function DiagramEditorPage({ id }: { id: string }) {
               <MenuItem icon={<FileImage size={14} />} hint="SVG" onClick={() => (close(), exportSvg())}>
                 Immagine vettoriale SVG
               </MenuItem>
+              {diagram.engine === "hub" && (
+                <>
+                  <MenuItem icon={<Presentation size={14} />} hint="PPTX" onClick={() => (close(), exportOffice("pptx"))}>
+                    PowerPoint modificabile
+                  </MenuItem>
+                  <MenuItem icon={<Shapes size={14} />} hint="VSDX" onClick={() => (close(), exportOffice("vsdx"))}>
+                    Visio modificabile
+                  </MenuItem>
+                </>
+              )}
               <MenuItem icon={<FileDown size={14} />} onClick={() => (close(), exportNative())}>
                 {nativeLabel}
               </MenuItem>

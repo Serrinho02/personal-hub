@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { AlertTriangle, Archive, Bell, CheckCircle2, Cloud, Download, FolderOpen, HardDrive, Keyboard, Palette, RefreshCw, RotateCcw, Settings as SettingsIcon, ShieldCheck, Trash2 } from "lucide-react";
+import { AlertTriangle, Archive, Bell, CheckCircle2, Cloud, Download, FolderOpen, HardDrive, Keyboard, Palette, RefreshCw, RotateCcw, Settings as SettingsIcon, ShieldCheck, Trash2, GraduationCap, Sparkles } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { PageHeader } from "../components/Shell";
 import { SequenceEditor } from "../components/KeySequence";
@@ -9,6 +9,7 @@ import { asHubError, backend, type BackupInfo, type StorageStatus } from "../lib
 import { useHub } from "../store/hub";
 import { SecuritySettings } from "./Vault";
 import { toast, useUi } from "../store/ui";
+import { autoUpdateEnabled, setAutoUpdate, useUpdater } from "../lib/updater";
 
 function Section({ icon, title, children, description }: { icon: ReactNode; title: string; children: ReactNode; description?: string }) {
   return (
@@ -243,6 +244,53 @@ function NotificationsSection() {
   );
 }
 
+function UpdatesSection() {
+  const { phase, current, update, error, lastCheck, check, install } = useUpdater();
+  const [auto, setAuto] = useState(autoUpdateEnabled());
+  const desktop = backend().isDesktop;
+  const status =
+    phase === "checking"
+      ? "Controllo in corso…"
+      : phase === "available" && update
+        ? `È disponibile la versione ${update.version}`
+        : phase === "none"
+          ? "Hai già l'ultima versione"
+          : phase === "downloading" || phase === "installing"
+            ? "Aggiornamento in corso…"
+            : phase === "error"
+              ? error
+              : !desktop
+                ? "Gli aggiornamenti automatici funzionano nell'app installata"
+                : lastCheck
+                  ? `Ultimo controllo: ${new Date(lastCheck).toLocaleString("it-IT", { dateStyle: "short", timeStyle: "short" })}`
+                  : "Le nuove versioni pubblicate su GitHub vengono installate con un clic";
+  return (
+    <Section icon={<Sparkles size={16} />} title="Aggiornamenti">
+      <div className="flex items-center gap-3" aria-label="Aggiornamenti">
+        <div className="min-w-0 flex-1">
+          <div className={clsx("text-[12.5px]", phase === "error" ? "text-danger" : "text-muted")}>
+            {current ? `Versione installata ${current} · ` : ""}
+            {status}
+          </div>
+        </div>
+        {phase === "available" ? (
+          <Button variant="primary" onClick={() => void install()}>
+            <Download size={14} /> Aggiorna e riavvia
+          </Button>
+        ) : (
+          <Button disabled={!desktop || phase === "checking" || phase === "downloading" || phase === "installing"} onClick={() => void check(true)}>
+            <RefreshCw size={14} className={phase === "checking" ? "animate-spin" : undefined} /> Controlla ora
+          </Button>
+        )}
+      </div>
+      <div className="mt-3 border-t border-line pt-2">
+        <Toggle checked={auto} onChange={(v) => (setAuto(v), setAutoUpdate(v))} label="Controlla automaticamente all'avvio" />
+        <div className="text-[12px] text-muted">Ti avvisa con un riquadro in basso: l'installazione parte solo quando lo decidi tu.</div>
+      </div>
+    </Section>
+  );
+}
+
 function SystemSection() {
   const s = useHub((x) => x.settings);
   const info = useHub((x) => x.info);
@@ -328,6 +376,26 @@ export function SettingsPage() {
           </div>
         </Section>
         <SystemSection />
+        <UpdatesSection />
+        <Card className="flex items-center gap-4 p-5" aria-label="Informazioni">
+          <div className="grad flex h-11 w-11 shrink-0 items-center justify-center rounded-xl text-white">
+            <CheckCircle2 size={22} strokeWidth={2.4} />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="text-[14px] font-semibold">Personal Hub</div>
+            <div className="text-[12.5px] text-muted">
+              Sviluppata da <span className="font-semibold text-text">Serra Nicola</span> · © {new Date().getFullYear()}
+            </div>
+          </div>
+          <div className="flex shrink-0 gap-2">
+            <Button onClick={() => useUi.getState().setShortcuts(true)}>
+              <Keyboard size={14} /> Scorciatoie
+            </Button>
+            <Button onClick={() => useUi.getState().setTour(true)}>
+              <GraduationCap size={14} /> Rivedi il tutorial
+            </Button>
+          </div>
+        </Card>
         <Card className="p-5">
           <div className="mb-1 flex items-center gap-2 text-[14px] font-semibold text-danger">
             <Trash2 size={16} /> Esci dall'app

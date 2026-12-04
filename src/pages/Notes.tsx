@@ -1,8 +1,9 @@
 import clsx from "clsx";
 import type { Editor } from "@tiptap/core";
-import { ChevronDown, ChevronRight, Download, FileText, Folder, FolderInput, FolderKanban, FolderOpen, FolderPlus, ListChecks, Loader2, MoreHorizontal, NotebookPen, Pin, Plus, Search, Trash2, Upload, ZoomIn, ZoomOut } from "lucide-react";
+import { ChevronDown, ChevronRight, Download, FileDown, FileText, FileType2, Folder, FolderInput, FolderKanban, FolderOpen, FolderPlus, ListChecks, Loader2, Mail, MoreHorizontal, NotebookPen, Pin, Plus, Search, Trash2, Upload, Waypoints, ZoomIn, ZoomOut } from "lucide-react";
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { EmojiPicker } from "../components/EmojiPicker";
+import { FindBar } from "../components/editor/FindBar";
 import { nextZoom } from "../components/editor/Toolbar";
 import { RichEditor } from "../components/editor/RichEditor";
 import { useParseContext } from "../components/hooks";
@@ -12,16 +13,22 @@ import { Button, EmptyState, IconButton, Input, Menu, MenuItem, Select } from ".
 import { relativeDay, todayISO } from "../core/dates";
 import { docToMarkdown, textToDoc, type PMNode } from "../core/markdown";
 import { ancestors as projectAncestors, projectTree, withDescendants } from "../core/projectTree";
-import { ancestors, canMoveInto, descendants, isFolder, isPdfNote, movePatches, moveTargets, sortPages, type MoveDest } from "../core/notesTree";
+import { ancestors, canMoveInto, descendants, isEmailNote, isFileNote, isFolder, isPdfNote, movePatches, moveTargets, sortPages, type MoveDest } from "../core/notesTree";
 import { parseCapture } from "../core/parser";
 import { norm } from "../core/search";
 import type { Note } from "../core/types";
 import { asHubError, backend } from "../lib/backend";
-import { filesFrom, formatSize, isPdf, saveFiles } from "../lib/files";
+import { isEmailFile } from "../lib/email";
+import { fileToBase64, filesFrom, formatSize, isPdf, saveFiles } from "../lib/files";
 import { list, useHub } from "../store/hub";
 import { toast, useUi } from "../store/ui";
+import { backlinksOf, linksOf } from "../core/links";
+import { NoteGraph } from "../components/NoteGraph";
+import { snippetAround } from "../lib/textExtract";
+import { NoteLinkContext } from "../components/editor/noteLink";
 
 const PdfView = lazy(() => import("../components/pdf/PdfView"));
+const EmailView = lazy(() => import("../components/EmailView"));
 
 const KIND_LABEL: Partial<Record<Note["kind"], string>> = { note: "Nota", meeting: "Riunione", reference: "Riferimento" };
 const DRAG_TYPE = "application/x-ph-note";
@@ -31,7 +38,7 @@ const DRAG_TYPE = "application/x-ph-note";
 interface NotesActions {
   all: Note[];
   create(parent?: Note, inProject?: string, kind?: Note["kind"]): Promise<void>;
-  attachPdfs(files: File[], parent?: Note, inProject?: string): Promise<void>;
+  attachFiles(files: File[], parent?: Note, inProject?: string): Promise<void>;
   move(id: string, dest: MoveDest): Promise<void>;
   remove(note: Note): Promise<void>;
   select(id: string): void;
@@ -43,6 +50,7 @@ export function NoteIcon({ note, size = 13, open }: { note: Note; size?: number;
   if (note.icon) return <>{note.icon}</>;
   if (isFolder(note)) return open ? <FolderOpen size={size} className="inline text-amber-500" /> : <Folder size={size} className="inline text-amber-500" />;
   if (isPdfNote(note)) return <span className="inline-flex items-center rounded bg-red-500 px-[3px] text-[8px] font-bold leading-[12px] text-white">PDF</span>;
+  if (isEmailNote(note)) return <Mail size={size} className="inline text-sky-600" />;
   return <FileText size={size} className="inline text-muted" />;
 }
 
@@ -86,7 +94,7 @@ function useExpanded() {
 
 /** Menu «+» di una cartella o pagina: nuova pagina, nuova cartella, PDF. */
 function AddMenuItems({ parent, inProject, close }: { parent?: Note; inProject?: string; close: () => void }) {
-  const { create, attachPdfs } = useNotes();
+  const { create, attachFiles } = useNotes();
   return (
     <>
       <MenuItem icon={<FileText size={14} />} onClick={() => (close(), create(parent, inProject))}>
@@ -99,11 +107,11 @@ function AddMenuItems({ parent, inProject, close }: { parent?: Note; inProject?:
         icon={<Upload size={14} />}
         onClick={async () => {
           close();
-          const f = await pickFiles("application/pdf,.pdf", true);
-          if (f.length) await attachPdfs(f, parent, inProject);
+          const f = await pickFiles("application/pdf,.pdf,.eml,.msg,message/rfc822", true);
+          if (f.length) await attachFiles(f, parent, inProject);
         }}
       >
-        Allega PDF…
+        Allega PDF o email…
       </MenuItem>
     </>
   );
@@ -148,16 +156,16 @@ function useDropTarget(onNote: (id: string) => void, onFiles?: (files: File[]) =
 const dragging: { id: string | null } = { id: null };
 
 function TreeNode({ note, depth, selected, expanded }: { note: Note; depth: number; selected?: string; expanded: ReturnType<typeof useExpanded> }) {
-  const { all, select, move, attachPdfs } = useNotes();
+  const { all, select, move, attachFiles } = useNotes();
   const children = all.filter((n) => n.parentId === note.id).sort(sortPages);
   const isOpen = expanded.open.has(note.id);
-  const container = !isPdfNote(note);
+  const container = !isFileNote(note);
   const drop = useDropTarget(
     (id) => {
       move(id, { parentId: note.id });
       expanded.toggle(note.id, true);
     },
-    container ? (files) => (expanded.toggle(note.id, true), attachPdfs(files, note)) : undefined,
+    container ? (files) => (expanded.toggle(note.id, true), attachFiles(files, note)) : undefined,
     (id) => container && !!id && canMoveInto(id, note.id, all),
   );
   return (
@@ -226,10 +234,10 @@ function TreeNode({ note, depth, selected, expanded }: { note: Note; depth: numb
 
 /** Intestazione di sezione dell'albero (Pagine / progetto): accetta elementi trascinati, che vanno al primo livello. */
 function SectionHeader({ label, projectId, color, depth = 0 }: { label: string; projectId?: string; color?: string; depth?: number }) {
-  const { move, attachPdfs } = useNotes();
+  const { move, attachFiles } = useNotes();
   const drop = useDropTarget(
     (id) => move(id, { projectId }),
-    (files) => attachPdfs(files, undefined, projectId),
+    (files) => attachFiles(files, undefined, projectId),
   );
   return (
     <div {...drop.props} data-section={projectId ?? "none"} style={{ paddingLeft: 8 + depth * 12 }} className={clsx("group flex items-center gap-1.5 rounded-md px-2 pb-1 pt-3 text-[10.5px] font-semibold uppercase tracking-wide text-faint", drop.over && "bg-accent-soft text-accent")}>
@@ -269,7 +277,7 @@ function MoveMenuItems({ note, close }: { note: Note; close: () => void }) {
             </span>
           </MenuItem>
           {moveTargets(note.id, all, g.id)
-            .filter((t) => !isPdfNote(t.note))
+            .filter((t) => !isFileNote(t.note))
             .map((t) => (
               <MenuItem key={t.note.id} onClick={() => go({ parentId: t.note.id })}>
                 <span className="flex items-center gap-1.5 truncate" style={{ paddingLeft: 12 + t.depth * 12 }}>
@@ -297,7 +305,7 @@ function NoteHeader({ note, actions, extraMenu, onTitleEnter, children }: { note
   useEffect(() => setTitle(note.title), [note.id, note.title]);
   const crumbs = ancestors(note, notes);
   const project = note.projectId ? projects[note.projectId] : undefined;
-  const what = isFolder(note) ? "cartella" : isPdfNote(note) ? "PDF" : "pagina";
+  const what = isFolder(note) ? "cartella" : isPdfNote(note) ? "PDF" : isEmailNote(note) ? "email" : "pagina";
   return (
     <>
       <div className="mb-6 flex items-center gap-1 text-[12px] text-muted">
@@ -360,11 +368,13 @@ function NoteHeader({ note, actions, extraMenu, onTitleEnter, children }: { note
         onChange={(icon) => update(note.id, { icon })}
         trigger={(open) => (
           <button type="button" onClick={open} title="Cambia icona" aria-label="Cambia icona" className="mb-2 flex h-14 w-14 items-center justify-center rounded-lg text-[40px] leading-none hover:bg-hover">
-            {note.icon ?? (isFolder(note) ? <Folder size={36} className="text-amber-500/70" /> : isPdfNote(note) ? <span className="rounded-md bg-red-500 px-1.5 py-0.5 text-[15px] font-bold text-white">PDF</span> : <FileText size={36} className="text-faint" />)}
+            {note.icon ?? (isFolder(note) ? <Folder size={36} className="text-amber-500/70" /> : isPdfNote(note) ? <span className="rounded-md bg-red-500 px-1.5 py-0.5 text-[15px] font-bold text-white">PDF</span> : isEmailNote(note) ? <Mail size={36} className="text-sky-600" /> : <FileText size={36} className="text-faint" />)}
           </button>
         )}
       />
       <input
+        // pagina appena creata: si scrive subito il titolo
+        autoFocus={!note.title && !isFolder(note) && Date.now() - Date.parse(note.createdAt) < 5000}
         value={title}
         onChange={(e) => setTitle(e.target.value)}
         onBlur={() => title !== note.title && update(note.id, { title })}
@@ -377,7 +387,7 @@ function NoteHeader({ note, actions, extraMenu, onTitleEnter, children }: { note
         }}
         placeholder={isFolder(note) ? "Nome della cartella" : "Senza titolo"}
         className="w-full bg-transparent text-[34px] font-bold leading-tight tracking-tight outline-none placeholder:text-faint/70"
-        aria-label={`Titolo ${isFolder(note) ? "della cartella" : isPdfNote(note) ? "del PDF" : "della pagina"}`}
+        aria-label={`Titolo ${isFolder(note) ? "della cartella" : isPdfNote(note) ? "del PDF" : isEmailNote(note) ? "dell'email" : "della pagina"}`}
       />
       {children}
     </>
@@ -424,14 +434,59 @@ function ChildList({ items, title }: { items: Note[]; title: string }) {
   );
 }
 
+function Backlinks({ note }: { note: Note }) {
+  const { select } = useNotes();
+  const notesMap = useHub((s) => s.notes);
+  const projects = useHub((s) => s.projects);
+  const [graph, setGraph] = useState(false);
+  const everything = useMemo(() => list(notesMap), [notesMap]);
+  const incoming = useMemo(() => backlinksOf(note.id, everything), [note.id, everything]);
+  const outgoing = useMemo(() => linksOf(note).map((id) => notesMap[id]).filter(Boolean), [note, notesMap]);
+  const Item = ({ n }: { n: Note }) => (
+    <button type="button" onClick={() => select(n.id)} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-[13.5px] hover:bg-hover">
+      <span className="w-5 text-center">
+        <NoteIcon note={n} />
+      </span>
+      <span className="min-w-0 flex-1 truncate underline decoration-line underline-offset-4">{n.title || "Senza titolo"}</span>
+      {n.projectId && n.projectId !== note.projectId && <span className="shrink-0 text-[11.5px] text-faint">{projects[n.projectId]?.name}</span>}
+    </button>
+  );
+  if (!incoming.length && !outgoing.length) return null;
+  return (
+    <div className="mt-6 border-t border-line pt-3" aria-label="Collegamenti">
+      <div className="mb-1 flex items-center gap-2">
+        <span className="text-[11px] font-semibold uppercase tracking-wide text-muted">Collegamenti in entrata</span>
+        <span className="text-[11px] text-faint tabular">{incoming.length}</span>
+        <button type="button" onClick={() => setGraph(true)} className="ml-auto flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[12px] font-medium text-accent hover:bg-hover">
+          <Waypoints size={13} /> Grafo
+        </button>
+      </div>
+      {incoming.length ? incoming.map((n) => <Item key={n.id} n={n} />) : <div className="px-2 py-1 text-[12.5px] text-faint">Nessuna pagina rimanda qui.</div>}
+      {outgoing.length > 0 && (
+        <>
+          <div className="mb-1 mt-3 flex items-center gap-2">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-muted">Collegamenti in uscita</span>
+            <span className="text-[11px] text-faint tabular">{outgoing.length}</span>
+          </div>
+          {outgoing.map((n) => (
+            <Item key={n.id} n={n} />
+          ))}
+        </>
+      )}
+      {graph && <NoteGraph notes={everything} focusId={note.id} title={note.title || "Senza titolo"} onOpen={(id) => (setGraph(false), select(id))} onClose={() => setGraph(false)} />}
+    </div>
+  );
+}
+
 function PageView({ note }: { note: Note }) {
-  const { all, create } = useNotes();
+  const { all, create, select } = useNotes();
   const tasks = useHub((s) => s.tasks);
   const projects = useHub((s) => s.projects);
   const update = useHub((s) => s.updateNote);
   const addTask = useHub((s) => s.addTask);
   const ctx = useParseContext();
   const [editor, setEditor] = useState<Editor | null>(null);
+  const linkCtx = useMemo(() => ({ open: select }), [select]);
   const [openTodos, setOpenTodos] = useState(0);
   const [zoom, setZoomState] = useState(() => {
     const z = Number(localStorage.getItem("ph-note-zoom"));
@@ -447,6 +502,17 @@ function PageView({ note }: { note: Note }) {
     }
   };
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [find, setFind] = useState<{ initial: string; key: number } | null>(null);
+  const editorRef = useRef<Editor | null>(null);
+  editorRef.current = editor;
+  const openFind = () => {
+    const ed = editorRef.current;
+    const { from, to, empty } = ed?.state.selection ?? { from: 0, to: 0, empty: true };
+    const sel = ed && !empty ? ed.state.doc.textBetween(from, to, " ").slice(0, 100) : "";
+    setFind((f) => ({ initial: sel.includes("\n") ? "" : sel || (f?.initial ?? ""), key: (f?.key ?? 0) + 1 }));
+  };
+  const openFindRef = useRef(openFind);
+  openFindRef.current = openFind;
   const zoomRef = useRef(zoom);
   zoomRef.current = zoom;
   useEffect(() => {
@@ -460,6 +526,17 @@ function PageView({ note }: { note: Note }) {
     };
     const key = (e: KeyboardEvent) => {
       if (!e.ctrlKey || e.altKey) return;
+      if (e.key.toLowerCase() === "f" && !e.shiftKey) {
+        e.preventDefault();
+        openFindRef.current();
+        return;
+      }
+      if (e.key.toLowerCase() === "h" && !e.shiftKey) {
+        // Ctrl+H: trova e sostituisci, come in Word
+        e.preventDefault();
+        openFindRef.current();
+        return;
+      }
       if (e.key === "+" || e.key === "=" || e.code === "NumpadAdd") (e.preventDefault(), setZoom(nextZoom(zoomRef.current, 1)));
       else if (e.key === "-" || e.code === "NumpadSubtract") (e.preventDefault(), setZoom(nextZoom(zoomRef.current, -1)));
       else if (e.key === "0" || e.code === "Numpad0") (e.preventDefault(), setZoom(1));
@@ -499,6 +576,23 @@ function PageView({ note }: { note: Note }) {
     if (editor && !editor.isDestroyed) syncLinkedItems(editor, tasks, false);
   }, [tasks, editor]);
 
+  const [exporting, setExporting] = useState(false);
+  const exportAs = async (kind: "docx" | "pdf") => {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const json = ((editor?.getJSON() as PMNode) ?? doc ?? { type: "doc", content: [] }) as PMNode;
+      const { noteToDocx, noteToPdf } = await import("../lib/noteExport");
+      const blob = kind === "docx" ? await noteToDocx(note.title, json) : await noteToPdf(note.title, json);
+      const name = (note.title || "pagina").replace(/[<>:"/\\|?*]/g, "_");
+      if (await backend().exportBinary(name, await fileToBase64(blob), kind, kind === "docx" ? "Documento Word" : "PDF")) toast("success", kind === "docx" ? "Pagina esportata in Word" : "Pagina esportata in PDF");
+    } catch (e) {
+      toast("error", asHubError(e).message);
+    } finally {
+      setExporting(false);
+    }
+  };
+
   const extractTasks = async () => {
     if (!editor) return;
     const items: { pos: number; text: string }[] = [];
@@ -521,6 +615,13 @@ function PageView({ note }: { note: Note }) {
 
   return (
     <div ref={scrollRef} className="h-full overflow-y-auto">
+      {find && editor && (
+        <div className="sticky top-0 z-30 h-0">
+          <div className="absolute right-6 top-3">
+            <FindBar editor={editor} initial={find.initial} focusKey={find.key} onClose={() => setFind(null)} />
+          </div>
+        </div>
+      )}
       <div className="mx-auto px-12 pb-16 pt-6" style={{ maxWidth: Math.max(820, Math.round(820 * zoom)) }}>
         <NoteHeader
           note={note}
@@ -557,6 +658,12 @@ function PageView({ note }: { note: Note }) {
               >
                 Esporta in Markdown
               </MenuItem>
+              <MenuItem icon={<FileType2 size={14} />} onClick={() => (close(), exportAs("docx"))}>
+                Esporta in Word (.docx)
+              </MenuItem>
+              <MenuItem icon={<FileDown size={14} />} onClick={() => (close(), exportAs("pdf"))}>
+                Esporta in PDF
+              </MenuItem>
               <div className="my-1 border-t border-line" />
             </>
           )}
@@ -588,20 +695,24 @@ function PageView({ note }: { note: Note }) {
           </div>
         </NoteHeader>
 
+        <NoteLinkContext.Provider value={linkCtx}>
         <RichEditor
           key={note.id}
           ownerId={note.id}
           doc={doc}
           toolbar
           zoom={zoom}
+          onSearch={openFind}
           onReady={setEditor}
           onChange={(json, text) => {
             update(note.id, { doc: json, body: text.trim() });
             if (editor) syncLinkedItems(editor, useHub.getState().tasks, true);
           }}
         />
+        </NoteLinkContext.Provider>
 
         <ChildList items={children} title="Sottopagine" />
+        <Backlinks note={note} />
         <div className="glass sticky bottom-3 z-10 ml-auto mt-6 flex w-fit items-center gap-0.5 rounded-full border border-line px-1 py-0.5 text-muted shadow-sm" aria-label="Zoom">
           <button type="button" aria-label="Riduci" title="Riduci (Ctrl+rotellina giù · Ctrl+-)" disabled={zoom <= 0.5} onClick={() => setZoom(nextZoom(zoom, -1))} className="flex h-6 w-6 items-center justify-center rounded-full hover:bg-hover disabled:opacity-30">
             <ZoomOut size={13} />
@@ -629,11 +740,11 @@ function PageView({ note }: { note: Note }) {
 // ------------------------------------------------------------------ cartella
 
 function FolderView({ note }: { note: Note }) {
-  const { all, select, move, attachPdfs } = useNotes();
+  const { all, select, move, attachFiles } = useNotes();
   const children = all.filter((n) => n.parentId === note.id).sort(sortPages);
   const drop = useDropTarget(
     (id) => move(id, { parentId: note.id }),
-    (files) => attachPdfs(files, note),
+    (files) => attachFiles(files, note),
     (id) => !!id && canMoveInto(id, note.id, all),
   );
   return (
@@ -645,13 +756,13 @@ function FolderView({ note }: { note: Note }) {
               {(close) => <AddMenuItems parent={note} close={close} />}
             </Menu>
             <span className="text-[12px] text-faint">
-              {children.length} {children.length === 1 ? "elemento" : "elementi"} · trascina qui pagine, cartelle o file PDF
+              {children.length} {children.length === 1 ? "elemento" : "elementi"} · trascina qui pagine, cartelle, PDF o email
             </span>
           </div>
         </NoteHeader>
         {children.length === 0 ? (
           <div className="rounded-xl border-2 border-dashed border-line px-6 py-12 text-center text-[13px] text-muted">
-            Cartella vuota. Aggiungi una pagina, una sottocartella o trascina qui un PDF.
+            Cartella vuota. Aggiungi una pagina, una sottocartella o trascina qui un PDF o un'email (.eml, .msg).
           </div>
         ) : (
           <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-3">
@@ -673,7 +784,7 @@ function FolderView({ note }: { note: Note }) {
                 </span>
                 <span className="w-full truncate text-[13.5px] font-medium">{c.title || "Senza titolo"}</span>
                 <span className="line-clamp-2 text-[11.5px] text-muted">
-                  {isFolder(c) ? `${all.filter((n) => n.parentId === c.id).length} elementi` : isPdfNote(c) ? `PDF ${formatSize(c.file?.size)}${c.annotations?.length ? ` · ${c.annotations.length} annotazioni` : ""}` : c.body || "Pagina vuota"}
+                  {isFolder(c) ? `${all.filter((n) => n.parentId === c.id).length} elementi` : isPdfNote(c) ? `PDF ${formatSize(c.file?.size)}${c.annotations?.length ? ` · ${c.annotations.length} annotazioni` : ""}` : isEmailNote(c) ? [c.email?.from, c.email?.date ? new Date(c.email.date).toLocaleDateString("it-IT") : ""].filter(Boolean).join(" · ") || "Email" : c.body || "Pagina vuota"}
                 </span>
               </button>
             ))}
@@ -687,7 +798,67 @@ function FolderView({ note }: { note: Note }) {
 
 // ------------------------------------------------------------------ spazio di lavoro (albero + vista)
 
-export function NotesWorkspace({ projectId, selectedId, onSelect }: { projectId?: string; selectedId?: string; onSelect: (id: string) => void }) {
+/** Importa PDF ed email (.eml, .msg) come elementi degli appunti. Restituisce l'ultimo creato. */
+export async function importNoteFiles(files: File[], dest: { parentId?: string; projectId?: string }): Promise<Note | null> {
+  const { addNote, updateNote } = useHub.getState();
+  const pdfs = files.filter((f) => isPdf({ name: f.name, mime: f.type }) || isEmailFile(f));
+  if (!pdfs.length) {
+    if (files.length) toast("error", "Qui si possono trascinare PDF ed email (.eml, .msg). Le immagini vanno incollate dentro una pagina");
+    return null;
+  }
+  let last: Note | null = null;
+  try {
+    let emails = 0;
+    for (const f of pdfs) {
+      const where = { ...dest, order: Date.now() };
+      let n: Note | null;
+      if (isEmailFile(f)) {
+        // intestazione letta subito: serve per titolo, elenco e ricerca
+        const { parseEmail, formatAddress } = await import("../lib/email");
+        let meta: Note["email"] = { subject: f.name.replace(/\.(eml|msg)$/i, "") };
+        let body = "";
+        try {
+          const m = await parseEmail(await f.arrayBuffer(), f.name);
+          meta = { subject: m.subject || meta.subject, from: formatAddress(m.from) || undefined, to: m.to.map(formatAddress).join(", ") || undefined, date: m.date, attachments: m.attachments.filter((a) => !a.inline).length };
+          body = (m.text ?? (m.html ? new DOMParser().parseFromString(m.html, "text/html").body.textContent ?? "" : "")).replace(/\s+/g, " ").trim().slice(0, 4000);
+        } catch {
+          toast("error", `«${f.name}» non sembra un'email leggibile: la salvo comunque`);
+        }
+        n = await addNote({ ...where, title: meta.subject || f.name, kind: "email", email: meta, body, icon: undefined });
+        emails++;
+      } else n = await addNote({ ...where, title: f.name.replace(/\.pdf$/i, ""), kind: "pdf", annotations: [] });
+      if (!n) continue;
+      const [att] = await saveFiles(n.id, [f]);
+      await updateNote(n.id, { file: { target: att.target, name: att.name, size: att.size } });
+      last = n;
+    }
+    if (last) {
+      const docs = pdfs.length - emails;
+      toast("success", [emails ? (emails === 1 ? "1 email aggiunta" : `${emails} email aggiunte`) : "", docs ? (docs === 1 ? "1 PDF aggiunto" : `${docs} PDF aggiunti`) : ""].filter(Boolean).join(" e "));
+    }
+  } catch (e) {
+    toast("error", asHubError(e).message);
+  }
+  return last;
+}
+
+/** Anteprima del risultato: dove compare il testo cercato (anche dentro PDF e allegati delle email). */
+function resultSnippet(n: Note, q: string): string {
+  const terms = norm(q).split(/\s+/).filter(Boolean);
+  const inBody = snippetAround(n.body || "", terms);
+  if (inBody) return inBody;
+  const inFile = n.fulltext ? snippetAround(n.fulltext, terms) : null;
+  if (inFile) {
+    const m = /\[Allegato: ([^\]]+)\]/g;
+    let att: string | null = null;
+    const at = norm(n.fulltext!).indexOf(terms.find((t) => norm(n.fulltext!).includes(t)) ?? "");
+    for (let x = m.exec(n.fulltext!); x && x.index < at; x = m.exec(n.fulltext!)) att = x[1];
+    return `${att ? `📎 ${att}` : n.kind === "pdf" ? "📄 Nel PDF" : "✉️ Nell'email"}: ${inFile}`;
+  }
+  return n.body || "—";
+}
+
+export function NotesWorkspace({ projectId, selectedId, onSelect, hideTree }: { projectId?: string; selectedId?: string; onSelect: (id: string) => void; /** l'albero è già mostrato altrove (Esplora del progetto) */ hideTree?: boolean }) {
   const notes = useHub((s) => s.notes);
   const projects = useHub((s) => s.projects);
   const addNote = useHub((s) => s.addNote);
@@ -697,6 +868,7 @@ export function NotesWorkspace({ projectId, selectedId, onSelect }: { projectId?
   const expanded = useExpanded();
   const [q, setQ] = useState("");
   const [busy, setBusy] = useState(false);
+  const [graphOpen, setGraphOpen] = useState(false);
   const everything = useMemo(() => list(notes), [notes]);
   // nella pagina di un progetto compaiono anche gli appunti dei sottoprogetti
   const scope = useMemo(() => (projectId ? withDescendants(projectId, projects) : null), [projectId, projects]);
@@ -711,29 +883,12 @@ export function NotesWorkspace({ projectId, selectedId, onSelect }: { projectId?
       const n = await addNote({ title: kind === "folder" ? "Nuova cartella" : "", kind, parentId: parent?.id, projectId: parent ? parent.projectId : (inProject ?? projectId), order: Date.now() });
       if (n) onSelect(n.id);
     },
-    async attachPdfs(files, parent, inProject) {
-      const pdfs = files.filter((f) => isPdf({ name: f.name, mime: f.type }));
-      if (!pdfs.length) {
-        if (files.length) toast("error", "Qui si possono trascinare solo file PDF (le immagini vanno incollate dentro una pagina)");
-        return;
-      }
+    async attachFiles(files, parent, inProject) {
       if (parent) expanded.toggle(parent.id, true);
       setBusy(true);
-      let last: Note | null = null;
       try {
-        for (const f of pdfs) {
-          const n = await addNote({ title: f.name.replace(/\.pdf$/i, ""), kind: "pdf", parentId: parent?.id, projectId: parent ? parent.projectId : (inProject ?? projectId), order: Date.now(), annotations: [] });
-          if (!n) continue;
-          const [att] = await saveFiles(n.id, [f]);
-          await updateNote(n.id, { file: { target: att.target, name: att.name, size: att.size } });
-          last = n;
-        }
-        if (last) {
-          onSelect(last.id);
-          toast("success", pdfs.length === 1 ? "PDF aggiunto" : `${pdfs.length} PDF aggiunti`);
-        }
-      } catch (e) {
-        toast("error", asHubError(e).message);
+        const last = await importNoteFiles(files, { parentId: parent?.id, projectId: parent ? parent.projectId : (inProject ?? projectId) });
+        if (last) onSelect(last.id);
       } finally {
         setBusy(false);
       }
@@ -749,10 +904,10 @@ export function NotesWorkspace({ projectId, selectedId, onSelect }: { projectId?
     },
     async remove(note) {
       const sub = descendants(note.id, everything);
-      const what = isFolder(note) ? "la cartella" : isPdfNote(note) ? "il PDF" : "la pagina";
+      const what = isFolder(note) ? "la cartella" : isPdfNote(note) ? "il PDF" : isEmailNote(note) ? "l'email" : "la pagina";
       if (sub.length && !(await confirm({ title: `Eliminare ${what}?`, message: `Verranno spostati nel cestino anche ${sub.length} elementi contenuti.`, confirmLabel: "Elimina", danger: true }))) return;
       for (const s of sub.reverse()) await removeItem("notes", s.id);
-      await removeItem("notes", note.id, isFolder(note) ? "Cartella" : isPdfNote(note) ? "PDF" : "Pagina");
+      await removeItem("notes", note.id, isFolder(note) ? "Cartella" : isPdfNote(note) ? "PDF" : isEmailNote(note) ? "Email" : "Pagina");
       onSelect(note.parentId ?? "");
     },
   };
@@ -760,7 +915,7 @@ export function NotesWorkspace({ projectId, selectedId, onSelect }: { projectId?
   const results = useMemo(() => {
     const terms = norm(q).split(/\s+/).filter(Boolean);
     if (!terms.length) return null;
-    return all.filter((n) => terms.every((t) => norm(`${n.title} ${n.body} ${n.tags.join(" ")} ${(n.annotations ?? []).map((a) => a.text ?? "").join(" ")}`).includes(t))).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    return all.filter((n) => terms.every((t) => norm(`${n.title} ${n.body} ${n.tags.join(" ")} ${n.email?.from ?? ""} ${n.email?.to ?? ""} ${(n.annotations ?? []).map((a) => a.text ?? "").join(" ")} ${n.fulltext ?? ""}`).includes(t))).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }, [all, q]);
 
   const roots = (pid?: string) => all.filter((n) => (!n.parentId || !notes[n.parentId]) && (n.projectId ?? "") === (pid ?? "")).sort(sortPages);
@@ -773,7 +928,7 @@ export function NotesWorkspace({ projectId, selectedId, onSelect }: { projectId?
   return (
     <NotesCtx.Provider value={actions}>
       <div className="flex h-full min-h-0">
-        <div className="flex w-72 shrink-0 flex-col border-r border-line bg-panel">
+        <div className={clsx("w-72 shrink-0 flex-col border-r border-line bg-panel", hideTree ? "hidden" : "flex")}>
           <div className="flex gap-1.5 p-3">
             <div className="relative flex-1">
               <Search size={13} className="absolute left-2.5 top-2.5 text-faint" />
@@ -785,7 +940,11 @@ export function NotesWorkspace({ projectId, selectedId, onSelect }: { projectId?
             <IconButton title="Nuova cartella" className="h-8 w-8 border border-line" onClick={() => actions.create(undefined, undefined, "folder")}>
               <FolderPlus size={15} />
             </IconButton>
+            <IconButton title="Grafo dei collegamenti" className="h-8 w-8 border border-line" onClick={() => setGraphOpen(true)}>
+              <Waypoints size={15} />
+            </IconButton>
           </div>
+          {graphOpen && <NoteGraph notes={all} focusId={selectedId} title={projectId ? (projects[projectId]?.name ?? "Progetto") : "Tutti gli appunti"} onOpen={(id) => (setGraphOpen(false), onSelect(id))} onClose={() => setGraphOpen(false)} />}
           <div className="flex-1 overflow-y-auto px-2 pb-3" role="tree" aria-label="Appunti">
             {results ? (
               results.length === 0 ? (
@@ -796,7 +955,7 @@ export function NotesWorkspace({ projectId, selectedId, onSelect }: { projectId?
                     <span className="flex items-center gap-1.5 truncate text-[13px] font-medium">
                       <NoteIcon note={n} /> {n.title || "Senza titolo"}
                     </span>
-                    <span className="line-clamp-2 text-[11.5px] text-muted">{n.body || "—"}</span>
+                    <span className="line-clamp-2 text-[11.5px] text-muted">{resultSnippet(n, q)}</span>
                   </button>
                 ))
               )
@@ -834,7 +993,7 @@ export function NotesWorkspace({ projectId, selectedId, onSelect }: { projectId?
           </div>
           {busy && (
             <div className="flex items-center gap-2 border-t border-line px-3 py-2 text-[12px] text-muted">
-              <Loader2 size={13} className="animate-spin" /> Salvataggio dei PDF…
+              <Loader2 size={13} className="animate-spin" /> Salvataggio dei file…
             </div>
           )}
         </div>
@@ -842,6 +1001,10 @@ export function NotesWorkspace({ projectId, selectedId, onSelect }: { projectId?
           {current ? (
             isFolder(current) ? (
               <FolderView key={current.id} note={current} />
+            ) : isEmailNote(current) ? (
+              <Suspense fallback={<div className="flex h-full items-center justify-center text-muted"><Loader2 className="animate-spin" /></div>}>
+                <EmailView key={current.id} note={current} header={(extra) => <NoteHeader note={current} extraMenu={extra} />} onAddFiles={(files) => actions.attachFiles(files, current.parentId ? notes[current.parentId] : undefined, current.projectId)} />
+              </Suspense>
             ) : isPdfNote(current) ? (
               <Suspense fallback={<div className="flex h-full items-center justify-center text-muted"><Loader2 className="animate-spin" /></div>}>
                 <PdfView key={current.id} note={current} header={(extra) => <NoteHeader note={current} extraMenu={extra} />} />
@@ -853,7 +1016,7 @@ export function NotesWorkspace({ projectId, selectedId, onSelect }: { projectId?
             <EmptyState
               icon={<NotebookPen size={30} />}
               title="Seleziona un appunto o creane uno nuovo"
-              text="Pagine, cartelle e PDF annotabili. Trascina gli elementi nell'albero per spostarli tra cartelle e progetti; premi «/» nell'editor per titoli, checklist, tabelle e immagini."
+              text="Pagine, cartelle, PDF annotabili ed email (.eml, .msg). Trascina gli elementi nell'albero per spostarli tra cartelle e progetti; premi «/» nell'editor per titoli, checklist, tabelle e immagini."
               action={
                 <Button variant="primary" onClick={() => actions.create()}>
                   <Plus size={14} /> Nuova pagina
@@ -886,7 +1049,7 @@ export function NotesPage() {
       <div className="flex items-center gap-3 px-10 pb-4 pt-8">
         <div className="min-w-0 flex-1">
           <h1 className="text-[28px] font-bold tracking-tight">Appunti</h1>
-          <div className="mt-0.5 text-[13.5px] text-muted">Pagine, cartelle e PDF da annotare. Trascina per riordinare tra cartelle e progetti.</div>
+          <div className="mt-0.5 text-[13.5px] text-muted">Pagine, cartelle, PDF ed email. Trascina per riordinare tra cartelle e progetti.</div>
         </div>
         <Button
           variant="primary"

@@ -575,6 +575,50 @@ fn open_url(app: AppHandle, url: String) -> HubResult<()> {
     app.opener().open_url(url, None::<&str>).map_err(|e| HubError::new("open", e.to_string()))
 }
 
+/// Apre una sessione SSH in una nuova scheda di Windows Terminal (o in un prompt, se manca).
+/// Host e utente sono validati: niente spazi né caratteri che la shell potrebbe interpretare.
+#[tauri::command]
+fn open_ssh(host: String, port: Option<u16>, user: Option<String>) -> HubResult<()> {
+    let ok_host = !host.is_empty() && host.len() <= 255 && host.chars().all(|c| c.is_ascii_alphanumeric() || ".-:_[]%".contains(c));
+    if !ok_host || host.starts_with('-') {
+        return Err(HubError::new("invalid", "Indirizzo non valido per SSH"));
+    }
+    let user = user.unwrap_or_default();
+    if !user.chars().all(|c| c.is_ascii_alphanumeric() || "._-@\\".contains(c)) || user.starts_with('-') || user.len() > 64 {
+        return Err(HubError::new("invalid", "Nome utente non valido per SSH"));
+    }
+    let target = if user.is_empty() { host.clone() } else { format!("{user}@{host}") };
+    let port = port.unwrap_or(22).to_string();
+    let title = format!("SSH {host}");
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let wt = std::process::Command::new("wt.exe")
+            .args(["-w", "0", "new-tab", "--title", &title, "ssh", "-p", &port, &target])
+            .spawn();
+        if wt.is_ok() {
+            return Ok(());
+        }
+        // senza Windows Terminal: nuova finestra del prompt dei comandi
+        const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+        std::process::Command::new("ssh")
+            .args(["-p", &port, &target])
+            .creation_flags(CREATE_NEW_CONSOLE)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| HubError::new("ssh", format!("Impossibile avviare ssh: {e}. Installa «Client OpenSSH» dalle funzionalità facoltative di Windows")))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = title;
+        std::process::Command::new("x-terminal-emulator")
+            .args(["-e", "ssh", "-p", &port, &target])
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| HubError::new("ssh", format!("Impossibile avviare ssh: {e}")))
+    }
+}
+
 // ---------------------------------------------------------------- backup
 
 #[tauri::command]
@@ -913,6 +957,8 @@ pub fn run() {
             }
         }))
         .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_autostart::init(
@@ -1000,6 +1046,7 @@ pub fn run() {
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
+            open_ssh,
             keepawake_start,
             keepawake_pause,
             keepawake_resume,

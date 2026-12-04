@@ -55,7 +55,7 @@ export function docToText(node: PMNode | undefined): string {
   if (node.type === "hardBreak") return "\n";
   if (node.type === "image") return "";
   const inner = (node.content ?? []).map(docToText);
-  const block = ["paragraph", "heading", "listItem", "taskItem", "codeBlock", "blockquote", "tableRow", "detailsSummary"].includes(node.type);
+  const block = ["paragraph", "heading", "listItem", "taskItem", "codeBlock", "blockquote", "callout", "tableRow", "detailsSummary"].includes(node.type);
   return block ? inner.join("") + "\n" : inner.join(node.type === "tableCell" || node.type === "tableHeader" ? " " : "");
 }
 
@@ -104,6 +104,11 @@ function blocks(nodes: PMNode[] = [], indent = ""): string[] {
       case "blockquote":
         out.push(...blocks(n.content).map((l) => `> ${l}`));
         break;
+      case "callout": {
+        const kind = ({ tip: "TIP", info: "NOTE", warning: "WARNING", danger: "CAUTION", success: "IMPORTANT" } as Record<string, string>)[String(n.attrs?.type ?? "tip")] ?? "TIP";
+        out.push(`> [!${kind}]`, ...blocks(n.content).map((l) => `> ${l}`));
+        break;
+      }
       case "codeBlock":
         out.push("```" + String(n.attrs?.language ?? ""), (n.content ?? []).map((t) => t.text).join(""), "```");
         break;

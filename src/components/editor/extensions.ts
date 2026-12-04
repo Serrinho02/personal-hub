@@ -11,7 +11,12 @@ import { TableKit } from "@tiptap/extension-table";
 import { Placeholder } from "@tiptap/extensions";
 import { ReactNodeViewRenderer, ReactRenderer } from "@tiptap/react";
 import { ImageView } from "./ImageView";
+import { Callout } from "./callout";
+import { FormatPainter } from "./formatPainter";
+import { Search } from "./search";
 import StarterKit from "@tiptap/starter-kit";
+import { HubCodeBlock } from "./codeBlock";
+import { NoteLink } from "./noteLink";
 import Suggestion from "@tiptap/suggestion";
 import { backend } from "../../lib/backend";
 import { SlashMenu, type SlashMenuHandle } from "./SlashMenu";
@@ -107,7 +112,12 @@ export function slashItems(onImage: () => void): SlashItem[] {
     { title: "Elenco numerato", hint: "Lista ordinata", icon: "1.", keywords: "elenco lista numerato ordinato", run: (e, r) => e.chain().focus().deleteRange(r).toggleOrderedList().run() },
     { title: "Checklist", hint: "Cose da fare, convertibili in attività", icon: "☑", keywords: "checklist todo cose da fare attività", run: (e, r) => e.chain().focus().deleteRange(r).toggleTaskList().run() },
     { title: "Toggle", hint: "Sezione espandibile", icon: "▸", keywords: "toggle espandibile dettagli comprimi", run: (e, r) => e.chain().focus().deleteRange(r).setDetails().run() },
-    { title: "Citazione / callout", hint: "Testo in evidenza", icon: "❝", keywords: "citazione callout quote evidenza", run: (e, r) => e.chain().focus().deleteRange(r).toggleBlockquote().run() },
+    { title: "Citazione", hint: "Testo citato", icon: "❝", keywords: "citazione quote", run: (e, r) => e.chain().focus().deleteRange(r).toggleBlockquote().run() },
+    { title: "Suggerimento", hint: "Riquadro TIP · scorciatoia «!tip »", icon: "💡", keywords: "suggerimento tip consiglio callout riquadro", run: (e, r) => e.chain().focus().deleteRange(r).toggleCallout("tip").run() },
+    { title: "Attenzione", hint: "Riquadro WARNING · «!attenzione »", icon: "⚠️", keywords: "attenzione warning avviso callout riquadro", run: (e, r) => e.chain().focus().deleteRange(r).toggleCallout("warning").run() },
+    { title: "Nota", hint: "Riquadro informativo · «!nota »", icon: "ℹ️", keywords: "nota info note callout riquadro", run: (e, r) => e.chain().focus().deleteRange(r).toggleCallout("info").run() },
+    { title: "Importante", hint: "Riquadro di pericolo · «!importante »", icon: "⛔", keywords: "importante pericolo danger caution callout riquadro", run: (e, r) => e.chain().focus().deleteRange(r).toggleCallout("danger").run() },
+    { title: "Fatto", hint: "Riquadro di conferma", icon: "✅", keywords: "fatto ok success callout riquadro", run: (e, r) => e.chain().focus().deleteRange(r).toggleCallout("success").run() },
     { title: "Codice", hint: "Blocco di codice o configurazione", icon: "</>", keywords: "codice code config cli", run: (e, r) => e.chain().focus().deleteRange(r).toggleCodeBlock().run() },
     { title: "Tabella", hint: "Griglia 3×3", icon: "▦", keywords: "tabella table griglia", run: (e, r) => e.chain().focus().deleteRange(r).insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run() },
     {
@@ -120,6 +130,7 @@ export function slashItems(onImage: () => void): SlashItem[] {
         onImage();
       },
     },
+    { title: "Collegamento a pagina", hint: "Scrivi [[ e il titolo", icon: "[[", keywords: "link collegamento pagina wiki backlink", run: (e, r) => e.chain().focus().deleteRange(r).insertContent("[[").run() },
     { title: "Divisore", hint: "Linea di separazione", icon: "—", keywords: "divisore separatore linea hr", run: (e, r) => e.chain().focus().deleteRange(r).setHorizontalRule().run() },
     { title: "Data di oggi", hint: today, icon: "📅", keywords: "data oggi giorno", run: (e, r) => e.chain().focus().deleteRange(r).insertContent(today + " ").run() },
   ];
@@ -184,7 +195,13 @@ export function slashCommand(getItems: () => SlashItem[]) {
 
 export function baseExtensions(placeholder: string, getItems: () => SlashItem[]) {
   return [
+    Callout,
+    FormatPainter,
+    Search,
+    HubCodeBlock,
+    NoteLink,
     StarterKit.configure({
+      codeBlock: false,
       heading: { levels: [1, 2, 3] },
       link: { openOnClick: false, autolink: true, defaultProtocol: "https" },
     }),

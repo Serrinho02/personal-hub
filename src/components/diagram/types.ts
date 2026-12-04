@@ -10,6 +10,8 @@ export interface CanvasHandle {
   svg(): Promise<string>;
   /** File nel formato nativo dell'editor. */
   native(): Promise<{ content: string; ext: string; label: string }>;
+  /** PowerPoint o Visio con forme modificabili (solo editor moderno). */
+  office?(kind: "pptx" | "vsdx"): Promise<Blob>;
 }
 
 export interface CanvasProps {

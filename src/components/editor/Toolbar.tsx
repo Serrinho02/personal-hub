@@ -18,19 +18,21 @@ import {
   List,
   ListChecks,
   ListOrdered,
+  Lightbulb,
+  Search as SearchIcon,
   Minus,
+  Paintbrush,
   MoreHorizontal,
   Quote,
-  Redo2,
   RemoveFormatting,
   Strikethrough,
   Subscript,
   Superscript,
   Underline,
-  Undo2,
 } from "lucide-react";
 import type { ReactNode } from "react";
 import { Menu } from "../ui";
+import { CALLOUTS, type CalloutType } from "./callout";
 
 export const TEXT_COLORS = ["#111827", "#6b7280", "#dc2626", "#ea580c", "#ca8a04", "#16a34a", "#0891b2", "#2563eb", "#7c3aed", "#db2777", "#92400e", "#0f766e"];
 export const HIGHLIGHT_COLORS = ["#fef08a", "#bbf7d0", "#bae6fd", "#fbcfe8", "#fed7aa", "#ddd6fe", "#e5e7eb", "#fecaca"];
@@ -136,7 +138,7 @@ export function setLink(editor: Editor) {
 export const ZOOM_STEPS = [0.5, 0.67, 0.75, 0.8, 0.9, 1, 1.1, 1.25, 1.5, 1.75, 2];
 export const nextZoom = (z: number, dir: 1 | -1) => (dir > 0 ? (ZOOM_STEPS.find((s) => s > z + 0.001) ?? 2) : ([...ZOOM_STEPS].reverse().find((s) => s < z - 0.001) ?? 0.5));
 
-export function FormatToolbar({ editor }: { editor: Editor }) {
+export function FormatToolbar({ editor, onSearch }: { editor: Editor; onSearch?: () => void }) {
   const st = useEditorState({
     editor,
     selector: ({ editor: e }) => ({
@@ -157,6 +159,8 @@ export function FormatToolbar({ editor }: { editor: Editor }) {
       highlight: (e.getAttributes("highlight").color as string | undefined) ?? undefined,
       font: (e.getAttributes("textStyle").fontFamily as string | undefined) ?? "",
       size: (e.getAttributes("textStyle").fontSize as string | undefined) ?? "",
+      painting: !!e.storage.formatPainter?.active,
+      callout: e.isActive("callout") ? (e.getAttributes("callout").type as CalloutType) : null,
       canUndo: e.can().undo(),
       canRedo: e.can().redo(),
       inList: e.isActive("listItem") || e.isActive("taskItem"),
@@ -168,17 +172,16 @@ export function FormatToolbar({ editor }: { editor: Editor }) {
 
   return (
     <div role="toolbar" aria-label="Formattazione" className="glass sticky top-0 z-10 -mx-3 mb-4 flex flex-wrap items-center gap-0.5 rounded-xl border border-line px-1.5 py-1 shadow-sm">
-      <TB title="Annulla (Ctrl+Z)" disabled={!st.canUndo} onClick={() => c().undo().run()}>
-        <Undo2 size={14} />
-      </TB>
-      <TB title="Ripeti (Ctrl+Y)" disabled={!st.canRedo} onClick={() => c().redo().run()}>
-        <Redo2 size={14} />
-      </TB>
+      {onSearch && (
+        <TB title="Trova e sostituisci (Ctrl+F)" onClick={onSearch}>
+          <SearchIcon size={14} />
+        </TB>
+      )}
       <Sep />
       <SelectBox
         label="Stile del paragrafo"
         value={st.block}
-        width={112}
+        width={106}
         onChange={(v) => {
           if (v === "p") c().setParagraph().run();
           else if (v === "code") c().toggleCodeBlock().run();
@@ -191,14 +194,14 @@ export function FormatToolbar({ editor }: { editor: Editor }) {
         <option value="h3">Titolo 3</option>
         <option value="code">Codice</option>
       </SelectBox>
-      <SelectBox label="Tipo di carattere" value={FONTS.some((f) => f.value === st.font) ? st.font : ""} width={96} onChange={(v) => (v ? c().setFontFamily(v).run() : c().unsetFontFamily().run())}>
+      <SelectBox label="Tipo di carattere" value={FONTS.some((f) => f.value === st.font) ? st.font : ""} width={92} onChange={(v) => (v ? c().setFontFamily(v).run() : c().unsetFontFamily().run())}>
         {FONTS.map((f) => (
           <option key={f.label} value={f.value} style={{ fontFamily: f.value || undefined }}>
             {f.label}
           </option>
         ))}
       </SelectBox>
-      <SelectBox label="Dimensione del carattere" value={st.size} width={52} onChange={(v) => (v ? c().setFontSize(v).run() : c().unsetFontSize().run())}>
+      <SelectBox label="Dimensione del carattere" value={st.size} width={56} onChange={(v) => (v ? c().setFontSize(v).run() : c().unsetFontSize().run())}>
         <option value="">Auto</option>
         {SIZES.map((s) => (
           <option key={s} value={`${s}px`}>
@@ -208,6 +211,18 @@ export function FormatToolbar({ editor }: { editor: Editor }) {
         {st.size && !SIZES.some((s) => `${s}px` === st.size) && <option value={st.size}>{st.size.replace("px", "")}</option>}
       </SelectBox>
       <Sep />
+      <button
+        type="button"
+        title="Copia formato (Ctrl+Maiusc+C) · doppio clic per applicarlo più volte, Esc per smettere"
+        aria-label="Copia formato"
+        aria-pressed={st.painting}
+        onMouseDown={(e) => e.preventDefault()}
+        onClick={() => (st.painting ? editor.commands.cancelFormat() : editor.commands.copyFormat(false))}
+        onDoubleClick={() => editor.commands.copyFormat(true)}
+        className={clsx("flex h-7 min-w-7 shrink-0 items-center justify-center rounded px-1", st.painting ? "bg-accent text-white" : "text-muted hover:bg-hover hover:text-text")}
+      >
+        <Paintbrush size={14} />
+      </button>
       <TB title="Grassetto (Ctrl+B)" active={st.bold} onClick={() => c().toggleBold().run()}>
         <Bold size={14} />
       </TB>
@@ -251,10 +266,32 @@ export function FormatToolbar({ editor }: { editor: Editor }) {
       <TB title="Checklist" active={st.tasks} onClick={() => c().toggleTaskList().run()}>
         <ListChecks size={14} />
       </TB>
-      <Sep />
-      <TB title="Link (Ctrl+K)" active={st.link} onClick={() => setLink(editor)}>
-        <Link2 size={14} />
-      </TB>
+      <Menu
+        width={220}
+        trigger={(open) => (
+          <TB title="Riquadro: suggerimento, attenzione, nota…" active={!!st.callout} onClick={open}>
+            <Lightbulb size={14} />
+            <ChevronDown size={11} className="text-faint" />
+          </TB>
+        )}
+      >
+        {(close) => (
+          <div className="p-1" onMouseDown={(e) => e.preventDefault()}>
+            {(Object.keys(CALLOUTS) as CalloutType[]).map((t) => (
+              <button key={t} type="button" aria-label={`Riquadro ${CALLOUTS[t].label}`} onClick={() => (c().toggleCallout(t).run(), close())} className={clsx("flex h-8 w-full items-center gap-2 rounded px-2 text-left text-[12.5px] hover:bg-hover", st.callout === t && "font-semibold text-accent")}>
+                <span>{CALLOUTS[t].icon}</span>
+                <span className="flex-1">{CALLOUTS[t].label}</span>
+                <span className="text-[10.5px] text-faint">!{t === "info" ? "nota" : t === "danger" ? "importante" : t === "warning" ? "attenzione" : t === "success" ? "fatto" : "tip"}</span>
+              </button>
+            ))}
+            {st.callout && (
+              <button type="button" onClick={() => (c().unsetCallout().run(), close())} className="mt-1 w-full border-t border-line px-2 pt-1.5 text-left text-[12px] text-muted hover:text-text">
+                Togli il riquadro
+              </button>
+            )}
+          </div>
+        )}
+      </Menu>
       <Menu
         width={220}
         align="right"
@@ -268,6 +305,7 @@ export function FormatToolbar({ editor }: { editor: Editor }) {
           <div className="p-1" onMouseDown={(e) => e.preventDefault()}>
             {(
               [
+                [st.link ? "Rimuovi link" : "Link…", <Link2 size={14} />, st.link, () => setLink(editor)],
                 ["Cancella formattazione", <RemoveFormatting size={14} />, false, () => c().unsetAllMarks().unsetTextAlign().run()],
                 ["Barrato", <Strikethrough size={14} />, st.strike, () => c().toggleStrike().run()],
                 ["Apice", <Superscript size={14} />, st.sup, () => c().toggleSuperscript().run()],

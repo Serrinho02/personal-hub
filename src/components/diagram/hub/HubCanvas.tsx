@@ -35,18 +35,22 @@ import {
   StickyNote,
   type LucideIcon,
   Trash2,
-  Undo2,
-} from "lucide-react";
+  Undo2, Link2 } from "lucide-react";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { newId } from "../../../core/ids";
 import { Input, Select, Textarea } from "../../ui";
 import { svgToDataUrl, type CanvasHandle, type CanvasProps } from "../types";
 import { sceneToSvg, svgToPng } from "./exportSvg";
+import { buildOfficeScene } from "./officeModel";
 import { COLORS, DEVICES, GROUPS, ICON_CHOICES, SHAPES, VENDORS, ZONES, type DeviceDef, type Vendor } from "./catalog";
 import { CustomDeviceDialog, importIcons } from "./CustomDevices";
 import { deviceColor, edgeTypes, nodeTypes, type HubEdge, type HubEdgeData, type HubNode } from "./nodes";
 import type { CustomDeviceDef } from "../../../core/types";
-import { useHub } from "../../../store/hub";
+import { list, useHub } from "../../../store/hub";
+import { useUi } from "../../../store/ui";
+import { withDescendants } from "../../../core/projectTree";
+import { deviceDef } from "./catalog";
+import { nodeDataFor } from "./inventory";
 import { DEFAULT_EDGE, EMPTY_HUB, styledEdge, type HubScene } from "./templates";
 
 const MIME = "application/x-hub-node";
@@ -125,18 +129,19 @@ function DeviceTile({ color, image, Icon }: { color: string; image?: string; Ico
 
 const SectionLabel = ({ children }: { children: ReactNode }) => <div className="px-1.5 pb-1 pt-2 text-[10.5px] font-semibold uppercase tracking-wide text-faint">{children}</div>;
 
-type PaletteTab = Vendor | "mine" | "shapes";
+type PaletteTab = Vendor | "mine" | "shapes" | "inventory";
 const TABS: { id: PaletteTab; label: string; color?: string }[] = [
   { id: "generic", label: "Generici" },
   { id: "fortinet", label: "Fortinet", color: VENDORS.fortinet.color },
   { id: "cisco", label: "Cisco", color: VENDORS.cisco.color },
   { id: "aruba", label: "Aruba", color: VENDORS.aruba.color },
   { id: "juniper", label: "Juniper", color: VENDORS.juniper.color },
+  { id: "inventory", label: "Inventario" },
   { id: "mine", label: "I miei" },
   { id: "shapes", label: "Forme" },
 ];
 
-function Palette({ onAdd }: { onAdd: AddFn }) {
+function Palette({ onAdd, projectId }: { onAdd: AddFn; projectId?: string }) {
   const [q, setQ] = useState("");
   const [tab, setTab] = useState<PaletteTab>(() => {
     try {
@@ -162,6 +167,15 @@ function Palette({ onAdd }: { onAdd: AddFn }) {
   const showVendor = (v: Vendor) => (needle ? true : tab === v);
   const showShapes = needle ? true : tab === "shapes";
   const showMine = needle ? true : tab === "mine";
+  const showInventory = needle ? true : tab === "inventory";
+  const devicesMap = useHub((s) => s.devices);
+  const projects = useHub((s) => s.projects);
+  const inventory = useMemo(() => {
+    const scope = projectId ? withDescendants(projectId, projects) : [];
+    return list(devicesMap)
+      .filter((d) => d.status !== "retired" && match(d.name, d.mgmtIp, d.model, d.vendor, d.location, d.role))
+      .sort((a, b) => Number(!!b.projectId && scope.includes(b.projectId)) - Number(!!a.projectId && scope.includes(a.projectId)) || a.name.localeCompare(b.name, "it", { numeric: true }));
+  }, [devicesMap, projects, projectId, needle]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const vendorBlocks = (Object.keys(VENDORS) as Vendor[])
     .filter(showVendor)
@@ -207,7 +221,7 @@ function Palette({ onAdd }: { onAdd: AddFn }) {
               key={t.id}
               type="button"
               onClick={() => pick(t.id)}
-              className={clsx("flex h-6 items-center gap-1 rounded-full border px-2 text-[11px] font-medium", tab === t.id ? "border-transparent bg-text text-bg" : "border-line text-muted hover:bg-hover")}
+              className={clsx("flex h-6 items-center gap-1 rounded-full border px-2 text-[11px] font-medium", tab === t.id ? "border-accent/40 bg-accent-soft text-accent" : "border-line text-muted hover:bg-hover")}
             >
               {t.color && <span className="h-1.5 w-1.5 rounded-full" style={{ background: t.color }} />}
               {t.label}
@@ -217,6 +231,44 @@ function Palette({ onAdd }: { onAdd: AddFn }) {
       )}
       <div className="flex-1 overflow-y-auto px-2 pb-4">
         {vendorBlocks}
+        {showInventory && (inventory.length > 0 || !needle) && (
+          <section className="mb-1" aria-label="Dispositivi dell'inventario">
+            {needle ? <div className="mx-1.5 mt-2 border-b border-line pb-1 text-[11px] font-semibold">Inventario</div> : <SectionLabel>Dall'inventario</SectionLabel>}
+            {inventory.length === 0 ? (
+              <div className="px-2 py-2 text-[11.5px] leading-snug text-faint">L'inventario è vuoto: aggiungi i dispositivi da Rete › Inventario dispositivi, poi trascinali qui. IP e modello restano aggiornati.</div>
+            ) : (
+              <div className="flex flex-col">
+                {inventory.slice(0, needle ? 12 : 200).map((d) => {
+                  const data = nodeDataFor(d);
+                  const def = deviceDef(data.kind);
+                  const tpl: Template = { type: "device", data };
+                  return (
+                    <div
+                      key={d.id}
+                      role="button"
+                      tabIndex={0}
+                      draggable
+                      data-inventory={d.id}
+                      title={`${data.label} · clic per aggiungere, oppure trascina sul foglio`}
+                      onDragStart={(e) => (e.dataTransfer.setData(MIME, JSON.stringify(tpl)), e.dataTransfer.setData("text/plain", data.label), (e.dataTransfer.effectAllowed = "copy"))}
+                      onClick={() => onAdd(tpl)}
+                      onKeyDown={(e) => e.key === "Enter" && onAdd(tpl)}
+                      className="flex cursor-grab select-none items-center gap-2 rounded-lg px-1.5 py-1 hover:bg-hover active:cursor-grabbing"
+                    >
+                      <span className="scale-[0.8]">
+                        <DeviceTile color={def?.color ?? "#64748b"} Icon={def?.icon} />
+                      </span>
+                      <span className="min-w-0 flex-1 leading-tight">
+                        <span className="block truncate text-[12px] font-medium">{data.label}</span>
+                        <span className="block truncate font-mono text-[10.5px] text-muted">{d.mgmtIp || d.model || "—"}</span>
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+        )}
         {showMine && (
           <section className="mb-1">
             {needle ? mine.length > 0 && <div className="mx-1.5 mt-2 border-b border-line pb-1 text-[11px] font-semibold">I miei dispositivi</div> : <SectionLabel>I miei dispositivi</SectionLabel>}
@@ -384,6 +436,51 @@ interface Api {
   labelRef: React.RefObject<HTMLTextAreaElement | null>;
 }
 
+/** Collega il nodo a un dispositivo dell'inventario (o lo scollega). */
+function InventoryLink({ api, nodeId, deviceId }: { api: Api; nodeId: string; deviceId?: string }) {
+  const devicesMap = useHub((s) => s.devices);
+  const navigate = useUi((s) => s.navigate);
+  const device = deviceId ? devicesMap[deviceId] : undefined;
+  const all = useMemo(() => list(devicesMap).filter((d) => d.status !== "retired").sort((a, b) => a.name.localeCompare(b.name, "it", { numeric: true })), [devicesMap]);
+  if (deviceId)
+    return (
+      <div className="rounded-lg border border-accent/30 bg-accent-soft/60 p-2.5 text-[12px]" aria-label="Collegamento all'inventario">
+        <div className="flex items-center gap-1.5 font-semibold text-accent">
+          <Link2 size={13} /> {device ? "Dall'inventario" : "Dispositivo eliminato"}
+        </div>
+        <div className="mt-0.5 text-muted">{device ? "Nome, IP e modello si aggiornano da soli." : "Il dispositivo non è più nell'inventario."}</div>
+        <div className="mt-2 flex gap-1.5">
+          {device && (
+            <button type="button" onClick={() => navigate({ page: "network", id: device.id })} className="rounded-md border border-line bg-panel px-2 py-1 font-medium hover:border-accent/50">
+              Apri scheda
+            </button>
+          )}
+          {device && (
+            <button type="button" onClick={() => void import("../../../lib/ssh").then((m) => m.connectSsh(device))} className="rounded-md border border-line bg-panel px-2 py-1 font-medium hover:border-accent/50">
+              SSH
+            </button>
+          )}
+          <button type="button" onClick={() => api.updateNodeData(nodeId, { deviceId: undefined })} className="rounded-md border border-line bg-panel px-2 py-1 font-medium text-muted hover:text-text">
+            Scollega
+          </button>
+        </div>
+      </div>
+    );
+  if (!all.length) return null;
+  return (
+    <Prop label="Collega all'inventario">
+      <Select value="" aria-label="Collega a un dispositivo dell'inventario" onChange={(e) => e.target.value && devicesMap[e.target.value] && api.updateNodeData(nodeId, { ...nodeDataFor(devicesMap[e.target.value]), color: undefined, image: undefined, icon: undefined })}>
+        <option value="">Scegli un dispositivo…</option>
+        {all.map((d) => (
+          <option key={d.id} value={d.id}>
+            {d.name || d.mgmtIp} {d.mgmtIp && d.name ? `· ${d.mgmtIp}` : ""}
+          </option>
+        ))}
+      </Select>
+    </Prop>
+  );
+}
+
 function Properties({ api }: { api: Api }) {
   const selNodes = api.nodes.filter((n) => n.selected);
   const selEdges = api.edges.filter((e) => e.selected);
@@ -395,13 +492,14 @@ function Properties({ api }: { api: Api }) {
       {node && (
         <>
           <div className="text-[13px] font-semibold">{node.type === "device" ? "Dispositivo" : node.type === "zone" ? "Zona" : node.type === "note" ? "Nota" : "Forma"}</div>
+          {node.type === "device" && <InventoryLink api={api} nodeId={node.id} deviceId={node.data.deviceId} />}
           <Prop label="Etichetta">
-            <Textarea ref={api.labelRef} rows={2} value={String(node.data.label ?? "")} onChange={(e) => api.updateNodeData(node.id, { label: e.target.value })} className="text-[13px]" />
+            <Textarea ref={api.labelRef} rows={2} readOnly={node.type === "device" && !!node.data.deviceId} title={node.type === "device" && node.data.deviceId ? "Viene dall'inventario: modificalo lì" : undefined} value={String(node.data.label ?? "")} onChange={(e) => api.updateNodeData(node.id, { label: e.target.value })} className="text-[13px] read-only:bg-panel-2 read-only:text-muted" />
           </Prop>
           {node.type === "device" && (
             <>
               <Prop label="Dettagli (IP, modello, VLAN…)">
-                <Textarea rows={2} value={node.data.sub ?? ""} onChange={(e) => api.updateNodeData(node.id, { sub: e.target.value || undefined })} className="font-mono text-[12px]" placeholder="es. 10.0.0.1" />
+                <Textarea rows={2} readOnly={!!node.data.deviceId} value={node.data.sub ?? ""} onChange={(e) => api.updateNodeData(node.id, { sub: e.target.value || undefined })} className="font-mono text-[12px] read-only:bg-panel-2 read-only:text-muted" placeholder="es. 10.0.0.1" />
               </Prop>
               {node.data.kind !== "custom" && (
                 <Prop label="Tipo">
@@ -576,6 +674,25 @@ const HubEditor = forwardRef<CanvasHandle, CanvasProps>(function HubEditor({ dia
   const state = useRef({ nodes, edges });
   state.current = { nodes, edges };
 
+  // nodi collegati all'inventario: nome, IP e modello seguono la scheda del dispositivo
+  const devicesMap = useHub((s) => s.devices);
+  useEffect(() => {
+    setNodes((ns) => {
+      let changed = false;
+      const next = ns.map((n) => {
+        if (n.type !== "device" || !n.data.deviceId) return n;
+        const d = devicesMap[n.data.deviceId];
+        if (!d) return n;
+        const want = nodeDataFor(d);
+        const kindOk = n.data.kind === "custom" || !!deviceDef(n.data.kind);
+        if (n.data.label === want.label && (n.data.sub ?? undefined) === want.sub && kindOk) return n;
+        changed = true;
+        return { ...n, data: { ...n.data, label: want.label, sub: want.sub } } as HubNode;
+      });
+      return changed ? next : ns;
+    });
+  }, [devicesMap]);
+
   // salvataggio (la pagina raggruppa i salvataggi)
   useEffect(() => {
     const t = setTimeout(() => {
@@ -748,6 +865,11 @@ const HubEditor = forwardRef<CanvasHandle, CanvasProps>(function HubEditor({ dia
       return svgToPng(svg, width, height, 2);
     },
     svg: async () => svgToDataUrl(exportScene().svg),
+    office: async (kind) => {
+      const scene = buildOfficeScene(rf.getNodes(), rf.getEdges(), diagram.title);
+      if (kind === "pptx") return (await import("./exportPptx")).sceneToPptx(scene);
+      return (await import("./exportVsdx")).sceneToVsdx(scene, (svg, w, h) => svgToPng(svg, w / 4, h / 4, 4));
+    },
     native: async () => ({
       content: JSON.stringify({ type: "personalhub-diagram", version: 1, title: diagram.title, nodes: clean(state.current.nodes), edges: cleanEdges(state.current.edges) }, null, 2),
       ext: "json",
@@ -774,7 +896,7 @@ const HubEditor = forwardRef<CanvasHandle, CanvasProps>(function HubEditor({ dia
         }
       }}
     >
-      <Palette onAdd={(tpl) => addTemplate(tpl)} />
+      <Palette onAdd={(tpl) => addTemplate(tpl)} projectId={diagram.projectId} />
       <div
         ref={wrapper}
         tabIndex={-1}

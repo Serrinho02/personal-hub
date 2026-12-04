@@ -1,5 +1,5 @@
 import clsx from "clsx";
-import { Archive, CalendarDays, CheckSquare, FileText, FolderKanban, FolderPlus, Inbox, ListChecks, Lock, Network, NotebookPen, PanelRightOpen, Router, Search, Settings, Shapes, SquarePlus, StickyNote, Trash2 } from "lucide-react";
+import { Archive, CalendarDays, CheckSquare, FileText, FolderKanban, FolderPlus, Inbox, ListChecks, Lock, Network, NotebookPen, PanelRightOpen, Router, Search, Settings, Shapes, SquarePlus, StickyNote, Trash2, EthernetPort } from "lucide-react";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { blankProject } from "../core/model";
@@ -23,6 +23,7 @@ const KIND_ICON: Record<SearchResult["kind"], ReactNode> = {
   event: <CalendarDays size={15} />,
   inbox: <Inbox size={15} />,
   diagram: <Network size={15} />,
+  device: <EthernetPort size={15} />,
 };
 
 export function CommandPalette() {
@@ -106,7 +107,7 @@ export function CommandPalette() {
     const term = norm(q.trim());
     const cmds = term ? commands.filter((c) => norm(c.label).includes(term)) : commands.slice(0, 6);
     const found = q.trim()
-      ? searchAll(q, { tasks: list(data.tasks), projects: list(data.projects), notes: list(data.notes), events: [], inbox: [], diagrams: list(data.diagrams) }, 30)
+      ? searchAll(q, { tasks: list(data.tasks), projects: list(data.projects), notes: list(data.notes), events: [], inbox: [], diagrams: list(data.diagrams), devices: list(data.devices) }, 30)
       : [];
     return [...found.map((r) => ({ type: "result" as const, r })), ...cmds.map((c) => ({ type: "command" as const, c }))];
   }, [q, commands, data.tasks, data.projects, data.notes, data.diagrams]);
@@ -122,6 +123,7 @@ export function CommandPalette() {
     else if (r.kind === "note") navigate({ page: "notes", id: r.id });
     else if (r.kind === "inbox") navigate({ page: "tasks" });
     else if (r.kind === "diagram") navigate({ page: "diagram", id: r.id });
+    else if (r.kind === "device") navigate({ page: "network", id: r.id });
   };
 
   if (!open) return null;

@@ -7,3 +7,5 @@ src-tauri/gen/
 public/drawio/
 public/excalidraw/
 public/pdfjs/
+src-tauri/ci-overrides.json
+*.key

@@ -24,6 +24,7 @@ export interface ConfirmRequest {
   title: string;
   message: string;
   confirmLabel: string;
+  cancelLabel?: string;
   danger?: boolean;
   resolve: (ok: boolean) => void;
 }
@@ -34,6 +35,10 @@ interface UiState {
   toggleSidebar(): void;
   editor: EditorTarget | null;
   paletteOpen: boolean;
+  shortcutsOpen: boolean;
+  setShortcuts(open: boolean): void;
+  tourOpen: boolean;
+  setTour(open: boolean): void;
   toasts: Toast[];
   confirmReq: ConfirmRequest | null;
   projectDraft: Project | null;
@@ -70,6 +75,10 @@ export const useUi = create<UiState>((set, get) => ({
   },
   editor: null,
   paletteOpen: false,
+  shortcutsOpen: false,
+  setShortcuts: (shortcutsOpen) => set({ shortcutsOpen }),
+  tourOpen: false,
+  setTour: (tourOpen) => set({ tourOpen }),
   toasts: [],
   confirmReq: null,
   projectDraft: null,

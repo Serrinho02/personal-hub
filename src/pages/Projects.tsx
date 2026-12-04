@@ -1,7 +1,10 @@
 import clsx from "clsx";
-import { Archive, CheckCircle2, ChevronRight, FolderKanban, FolderTree, ListChecks, MoreHorizontal, Network, NotebookPen, Pencil, Plus, Trash2 } from "lucide-react";
+import { Archive, Binary, CheckCircle2, EthernetPort, PanelLeft, ChevronRight, FolderKanban, FolderTree, ListChecks, MoreHorizontal, Network, NotebookPen, Pencil, Plus, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useNow } from "../components/hooks";
+import { ProjectExplorer } from "../components/ProjectExplorer";
+import { DeviceInventory } from "../components/DeviceInventory";
+import { IpamView } from "../components/IpamView";
 import { QuickAdd } from "../components/QuickAdd";
 import { PageHeader } from "../components/Shell";
 import { TaskRow } from "../components/TaskRow";
@@ -111,7 +114,7 @@ export function ProjectsPage() {
   );
 }
 
-type Tab = "tasks" | "notes" | "diagrams";
+type Tab = "tasks" | "notes" | "diagrams" | "devices" | "ipam";
 
 export function ProjectPage({ id }: { id: string }) {
   const project = useHub((s) => s.projects[id]);
@@ -129,6 +132,41 @@ export function ProjectPage({ id }: { id: string }) {
   const [showDone, setShowDone] = useState(false);
   const [notePage, setNotePage] = useState<string | undefined>();
   useEffect(() => setTab("tasks"), [id]);
+  const [treeOpen, setTreeOpenState] = useState(() => {
+    try {
+      return localStorage.getItem("ph-explorer") !== "0";
+    } catch {
+      return true;
+    }
+  });
+  const setTreeOpen = (v: boolean) => {
+    setTreeOpenState(v);
+    try {
+      localStorage.setItem("ph-explorer", v ? "1" : "0");
+    } catch {
+      /* solo locale */
+    }
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null;
+      // nel testo Ctrl+Maiusc+E centra il paragrafo
+      if (t && (t.isContentEditable || t.tagName === "INPUT" || t.tagName === "TEXTAREA")) return;
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "e") {
+        e.preventDefault();
+        setTreeOpenState((v) => {
+          try {
+            localStorage.setItem("ph-explorer", v ? "0" : "1");
+          } catch {
+            /* solo locale */
+          }
+          return !v;
+        });
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
   // La documentazione testuale delle versioni precedenti diventa una pagina del progetto
   useEffect(() => {
     if (tab !== "notes" || !project || !project.notes.trim()) return;
@@ -142,6 +180,8 @@ export function ProjectPage({ id }: { id: string }) {
   }, [tab]); // eslint-disable-line react-hooks/exhaustive-deps
   const subIds = useMemo(() => withDescendants(id, projects), [id, projects]);
   const hasSubs = subIds.length > 1;
+  const devicesMap = useHub((s) => s.devices);
+  const deviceCount = useMemo(() => list(devicesMap).filter((d) => d.projectId && subIds.includes(d.projectId) && d.status !== "retired").length, [devicesMap, subIds]);
   const tasks = useMemo(() => allTasks.filter((t) => t.projectId && (withSubs ? subIds.includes(t.projectId) : t.projectId === id) && !t.parentId), [allTasks, id, subIds, withSubs]);
   const open = tasks.filter(isOpen);
   const groups = useMemo(() => groupTasks(open, now), [open, now]);
@@ -162,7 +202,16 @@ export function ProjectPage({ id }: { id: string }) {
   );
 
   return (
-    <div className="flex h-full flex-col">
+    <div className="flex h-full">
+      {treeOpen && (
+        <ProjectExplorer
+          rootId={id}
+          selectedKey={tab === "notes" && notePage ? `n:${notePage}` : undefined}
+          onOpenNote={(nid) => (setTab("notes"), setNotePage(nid))}
+          onClose={() => setTreeOpen(false)}
+        />
+      )}
+    <div className="flex h-full min-w-0 flex-1 flex-col">
       <div className="shrink-0 px-10 pt-8">
         {crumbs.length > 0 && (
           <div className="mb-2 flex items-center gap-1 text-[12.5px] text-muted" aria-label="Percorso del progetto">
@@ -178,6 +227,11 @@ export function ProjectPage({ id }: { id: string }) {
           </div>
         )}
         <div className="flex items-center gap-4">
+          {!treeOpen && (
+            <IconButton title="Mostra l'albero del progetto (Ctrl+Shift+E)" onClick={() => setTreeOpen(true)} className="h-9 w-9">
+              <PanelLeft size={16} />
+            </IconButton>
+          )}
           <span className="flex h-12 w-12 items-center justify-center rounded-2xl text-[20px] font-bold text-white shadow-[0_8px_20px_-8px_var(--c)]" style={{ background: `linear-gradient(135deg, ${project.color}, color-mix(in srgb, ${project.color} 60%, #000))`, ["--c" as string]: project.color }}>
             {project.name.slice(0, 1).toUpperCase()}
           </span>
@@ -262,6 +316,8 @@ export function ProjectPage({ id }: { id: string }) {
           <TabBtn t="tasks" icon={<ListChecks size={15} />} label="Attività" count={open.length} />
           <TabBtn t="notes" icon={<NotebookPen size={15} />} label="Appunti" />
           <TabBtn t="diagrams" icon={<Network size={15} />} label="Diagrammi" />
+          <TabBtn t="devices" icon={<EthernetPort size={15} />} label="Dispositivi" count={deviceCount} />
+          <TabBtn t="ipam" icon={<Binary size={15} />} label="IPAM" />
         </div>
       </div>
       <div className="min-h-0 flex-1 overflow-y-auto px-10 pb-12 pt-5">
@@ -306,12 +362,15 @@ export function ProjectPage({ id }: { id: string }) {
           </div>
         )}
         {tab === "diagrams" && <DiagramsGallery projectId={id} />}
+        {tab === "devices" && <DeviceInventory projectId={id} />}
+        {tab === "ipam" && <IpamView projectId={id} />}
         {tab === "notes" && (
           <div className="card h-[calc(100vh-230px)] min-h-[420px] overflow-hidden">
-            <NotesWorkspace projectId={id} selectedId={notePage} onSelect={setNotePage} />
+            <NotesWorkspace projectId={id} selectedId={notePage} onSelect={setNotePage} hideTree={treeOpen} />
           </div>
         )}
       </div>
+    </div>
     </div>
   );
 }

@@ -2,13 +2,15 @@ import clsx from "clsx";
 import type { Editor } from "@tiptap/core";
 import { EditorContent, useEditor } from "@tiptap/react";
 import { BubbleMenu } from "@tiptap/react/menus";
-import { AlignCenter, AlignJustify, AlignLeft, Bold, Code, Columns2, Heading1, Heading2, Italic, Link2, Rows2, Strikethrough, Trash2, Underline } from "lucide-react";
-import { useEffect, useRef, type ReactNode } from "react";
+import { AlignCenter, AlignJustify, AlignLeft, Bold, Paintbrush, Code, Columns2, Heading1, Heading2, Italic, Link2, Rows2, Strikethrough, Trash2, Underline } from "lucide-react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { asHubError, backend } from "../../lib/backend";
 import { toast } from "../../store/ui";
 import { baseExtensions, slashItems } from "./extensions";
 import { ColorMenu, FormatToolbar, setLink } from "./Toolbar";
 import { OwnerContext } from "./ImageView";
+import { EditorContextMenu, type MenuPos } from "./ContextMenu";
+import { TextSelection } from "@tiptap/pm/state";
 
 const IMAGE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/bmp", "image/svg+xml"];
 
@@ -63,10 +65,12 @@ export interface RichEditorProps {
   toolbar?: boolean;
   /** ingrandimento del testo (1 = 100%) */
   zoom?: number;
+  /** apre la ricerca nella pagina (pulsante nella barra) */
+  onSearch?: () => void;
 }
 
 /** Editor a blocchi in stile Notion: «/» per i blocchi, immagini incollate o trascinate, tabelle, checklist, toggle. */
-export function RichEditor({ ownerId, doc, onChange, placeholder = "Scrivi, oppure premi «/» per inserire un blocco…", className, onReady, toolbar, zoom = 1 }: RichEditorProps) {
+export function RichEditor({ ownerId, doc, onChange, placeholder = "Scrivi, oppure premi «/» per inserire un blocco…", className, onReady, toolbar, zoom = 1, onSearch }: RichEditorProps) {
   const fileRef = useRef<HTMLInputElement>(null);
   const changeRef = useRef(onChange);
   changeRef.current = onChange;
@@ -123,6 +127,25 @@ export function RichEditor({ ownerId, doc, onChange, placeholder = "Scrivi, oppu
   });
   const editorRef = useRef<Editor | null>(null);
   editorRef.current = editor;
+  // la pagina corrente: serve ai collegamenti [[...]] (non collegare sé stessa, creare pagine accanto)
+  if (editor) (editor.storage as unknown as { noteLink: { ownerId: string } }).noteLink.ownerId = ownerId;
+  const [menu, setMenu] = useState<MenuPos | null>(null);
+
+  /** Tasto destro: se si clicca fuori dalla selezione, il cursore si sposta lì (come in Word). */
+  const onContextMenu = (e: React.MouseEvent) => {
+    if (!editor || !editor.isEditable || !(e.target as HTMLElement).closest(".ProseMirror")) return;
+    if ((e.target as HTMLElement).closest("[role=toolbar]")) return;
+    e.preventDefault();
+    // allinea subito la selezione dell'editor a quella sullo schermo
+    (editor.view as unknown as { domObserver?: { flush(): void } }).domObserver?.flush();
+    const hit = editor.view.posAtCoords({ left: e.clientX, top: e.clientY });
+    const { from, to } = editor.state.selection;
+    if (hit && (hit.pos < from || hit.pos > to)) {
+      editor.view.dispatch(editor.state.tr.setSelection(TextSelection.near(editor.state.doc.resolve(hit.pos))));
+    }
+    editor.view.focus();
+    setMenu({ x: e.clientX, y: e.clientY });
+  };
 
   // Contenuto cambiato dall'esterno (altra finestra, ricaricamento, ripristino)
   useEffect(() => {
@@ -146,7 +169,7 @@ export function RichEditor({ ownerId, doc, onChange, placeholder = "Scrivi, oppu
   if (!editor) return null;
   return (
     <div className={clsx("relative", className)}>
-      <BubbleMenu editor={editor} pluginKey="format" className="z-30" shouldShow={({ editor, state }) => !state.selection.empty && !editor.isActive("image") && !editor.isActive("codeBlock")}>
+      <BubbleMenu editor={editor} pluginKey="format" className="z-30" shouldShow={({ editor, state }) => !toolbar && !state.selection.empty && !editor.isActive("image") && !editor.isActive("codeBlock")}>
         <div className="flex items-center gap-0.5 rounded-lg border border-line bg-panel p-1 shadow-xl">
           <Btn title="Grassetto (Ctrl+B)" active={editor.isActive("bold")} onClick={() => editor.chain().focus().toggleBold().run()}>
             <Bold size={14} />
@@ -162,6 +185,9 @@ export function RichEditor({ ownerId, doc, onChange, placeholder = "Scrivi, oppu
           </Btn>
           <Btn title="Codice" active={editor.isActive("code")} onClick={() => editor.chain().focus().toggleCode().run()}>
             <Code size={14} />
+          </Btn>
+          <Btn title="Copia formato (doppio clic per usarlo più volte)" active={!!editor.storage.formatPainter?.active} onClick={() => (editor.storage.formatPainter?.active ? editor.commands.cancelFormat() : editor.commands.copyFormat(false))}>
+            <Paintbrush size={14} />
           </Btn>
           <ColorMenu editor={editor} kind="text" current={editor.getAttributes("textStyle").color} />
           <ColorMenu editor={editor} kind="highlight" current={editor.getAttributes("highlight").color} />
@@ -206,8 +232,9 @@ export function RichEditor({ ownerId, doc, onChange, placeholder = "Scrivi, oppu
           </Btn>
         </div>
       </BubbleMenu>
-      {toolbar && <FormatToolbar editor={editor} />}
-      <div style={zoom !== 1 ? { zoom } : undefined} data-zoom={zoom}>
+      {toolbar && <FormatToolbar editor={editor} onSearch={onSearch} />}
+      {menu && <EditorContextMenu editor={editor} pos={menu} onClose={() => setMenu(null)} />}
+      <div style={zoom !== 1 ? { zoom } : undefined} data-zoom={zoom} onContextMenu={onContextMenu}>
         <OwnerContext.Provider value={ownerId}>
           <EditorContent editor={editor} />
         </OwnerContext.Provider>

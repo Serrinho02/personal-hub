@@ -1,12 +1,15 @@
 import { AlertTriangle, Loader2, ShieldCheck, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
+import { ShortcutsSheet } from "./components/ShortcutsSheet";
+import { Tour, tourDone } from "./components/Tour";
+import { UpdateBanner } from "./components/UpdateBanner";
 import { CommandPalette } from "./components/CommandPalette";
 import { ProjectEditor } from "./components/ProjectEditor";
 import { QuickAdd } from "./components/QuickAdd";
 import { ConfirmDialog, Sidebar, Toasts } from "./components/Shell";
 import { TaskEditor } from "./components/TaskEditor";
 import { Button, Modal } from "./components/ui";
-import { useBackendEvents, useMainEffects, useTheme } from "./effects";
+import { useBackendEvents, useMainEffects, useTheme, useFulltextIndexer } from "./effects";
 import { backend } from "./lib/backend";
 import { DiagramEditorPage, DiagramsPage } from "./pages/Diagrams";
 import { NetworkPage } from "./pages/Network";
@@ -36,7 +39,7 @@ function Page() {
     case "diagram":
       return <DiagramEditorPage key={route.id} id={route.id!} />;
     case "network":
-      return <NetworkPage />;
+      return <NetworkPage openDevice={route.id} />;
     case "trash":
       return <TrashPage />;
     case "settings":
@@ -75,6 +78,9 @@ function Overlays() {
         />
       )}
       <CommandPalette />
+      <ShortcutsMount />
+      <Tour />
+      <UpdateBanner />
       <ConfirmDialog />
       <Toasts />
     </>
@@ -146,6 +152,8 @@ export function MainApp() {
   useTheme();
   useBackendEvents();
   useMainEffects();
+  const tourShown = useRef(false);
+  useFulltextIndexer();
 
   useEffect(() => {
     useHub
@@ -173,6 +181,9 @@ export function MainApp() {
       } else if (e.ctrlKey && e.key.toLowerCase() === "n") {
         e.preventDefault();
         setQuickOpen(true);
+      } else if (e.key === "?" && !typing && !(e.target instanceof HTMLElement && e.target.isContentEditable) && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        useUi.getState().setShortcuts(true);
       } else if (e.key === "Escape" && useUi.getState().editor && !typing) {
         openEditor(null);
       }
@@ -181,6 +192,10 @@ export function MainApp() {
     return () => window.removeEventListener("keydown", onKey);
   }, [openEditor]);
 
+  if (status === "ready" && !tourShown.current && !tourDone()) {
+    tourShown.current = true;
+    queueMicrotask(() => useUi.getState().setTour(true));
+  }
   if (status === "booting")
     return (
       <div className="flex h-full items-center justify-center text-muted">
@@ -248,4 +263,10 @@ export function MainApp() {
       <Overlays />
     </div>
   );
+}
+
+function ShortcutsMount() {
+  const open = useUi((s) => s.shortcutsOpen);
+  const set = useUi((s) => s.setShortcuts);
+  return <ShortcutsSheet open={open} onClose={() => set(false)} />;
 }

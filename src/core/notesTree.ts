@@ -3,6 +3,9 @@ import type { Note } from "./types";
 
 export const isFolder = (n: Pick<Note, "kind">) => n.kind === "folder";
 export const isPdfNote = (n: Pick<Note, "kind">) => n.kind === "pdf";
+export const isEmailNote = (n: Pick<Note, "kind">) => n.kind === "email";
+/** PDF ed email sono file: non possono contenere altri elementi. */
+export const isFileNote = (n: Pick<Note, "kind">) => n.kind === "pdf" || n.kind === "email";
 
 /** Prima le cartelle, poi gli elementi in evidenza, poi l'ordine manuale e il titolo. */
 export const sortPages = (a: Note, b: Note) =>
@@ -32,7 +35,7 @@ export function canMoveInto(id: string, targetId: string | undefined, all: Note[
   if (!targetId) return true;
   if (targetId === id) return false;
   const target = all.find((n) => n.id === targetId);
-  if (!target || isPdfNote(target)) return false;
+  if (!target || isFileNote(target)) return false;
   return !descendants(id, all).some((d) => d.id === targetId);
 }
 

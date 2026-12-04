@@ -140,7 +140,7 @@ pub fn restore_backup(root: &Path, name: &str) -> HubResult<String> {
     }
     let current_header = crate::vault::header(root);
     let safety = create_backup(root, "pre-ripristino")?;
-    for d in ["tasks", "projects", "events", "notes", "inbox", "diagrams", "settings", "attachments", "trash", "conflicts"] {
+    for d in ["tasks", "projects", "events", "notes", "inbox", "diagrams", "devices", "subnets", "settings", "attachments", "trash", "conflicts"] {
         let p = root.join(d);
         if p.exists() {
             fs::remove_dir_all(&p)?;

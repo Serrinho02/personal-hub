@@ -1,8 +1,9 @@
 import clsx from "clsx";
-import { CheckCircle2, ChevronDown, ChevronRight, Flag, FolderX, ListChecks, PartyPopper, X } from "lucide-react";
+import { CheckCircle2, ChevronDown, ChevronRight, Columns3, Flag, FolderX, List, ListChecks, PartyPopper, X } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useNow } from "../components/hooks";
 import { QuickAdd } from "../components/QuickAdd";
+import { TaskBoard, type BoardBy } from "../components/TaskBoard";
 import { TaskRow } from "../components/TaskRow";
 import { addDaysISO, datePart, diffDays, formatDayHeader, formatLong, todayISO } from "../core/dates";
 import { isOpen, isOverdue, PRIORITY_LABEL } from "../core/selectors";
@@ -84,18 +85,63 @@ function Section({ group, now, showProject }: { group: Group; now: Date; showPro
 }
 
 function Pill({ active, onClick, children, color, title }: { active: boolean; onClick: () => void; children: ReactNode; color?: string; title?: string }) {
+  // attivo: tinta del colore del progetto (o dell'accento), mai un blocco scuro
+  const tint = color ?? "var(--accent)";
   return (
     <button
       type="button"
       title={title}
       aria-pressed={active}
       onClick={onClick}
-      className={clsx("flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-[12.5px] font-medium transition-all", active ? "border-transparent bg-text text-bg shadow-sm" : "border-line bg-panel/70 text-muted hover:text-text")}
+      style={active ? { borderColor: `color-mix(in srgb, ${tint} 45%, transparent)`, background: `color-mix(in srgb, ${tint} 13%, var(--panel))`, color: color ? "var(--text)" : "var(--accent)" } : undefined}
+      className={clsx("flex h-8 shrink-0 items-center gap-1.5 rounded-full border px-3.5 text-[12.5px] font-medium transition-all", active ? "shadow-[0_1px_2px_rgba(0,0,0,.05)]" : "border-line bg-panel/70 text-muted hover:border-[color-mix(in_srgb,var(--accent)_35%,var(--line))] hover:text-text")}
     >
       {color && <span className="h-2 w-2 rounded-full" style={{ background: color }} />}
       {children}
     </button>
   );
+}
+
+function Segmented<T extends string>({ value, onChange, options, label }: { value: T; onChange: (v: T) => void; options: { value: T; label: string; icon?: ReactNode }[]; label: string }) {
+  return (
+    <div role="radiogroup" aria-label={label} className="inline-flex shrink-0 gap-0.5 rounded-xl bg-panel-2 p-0.5">
+      {options.map((o) => (
+        <button
+          key={o.value}
+          type="button"
+          role="radio"
+          aria-checked={value === o.value}
+          onClick={() => onChange(o.value)}
+          className={clsx("flex h-7 items-center gap-1.5 rounded-[10px] px-2.5 text-[12.5px] font-medium transition-all", value === o.value ? "bg-panel text-accent shadow-[0_1px_2px_rgba(0,0,0,.06),0_4px_12px_-6px_rgba(0,0,0,.2)]" : "text-muted hover:text-text")}
+        >
+          {o.icon}
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function useStoredString<T extends string>(key: string, allowed: readonly T[], init: T): [T, (v: T) => void] {
+  const [v, setV] = useState<T>(() => {
+    try {
+      const raw = localStorage.getItem(key) as T | null;
+      return raw && allowed.includes(raw) ? raw : init;
+    } catch {
+      return init;
+    }
+  });
+  return [
+    v,
+    (n: T) => {
+      setV(n);
+      try {
+        localStorage.setItem(key, n);
+      } catch {
+        /* preferenza solo locale */
+      }
+    },
+  ];
 }
 
 function ProgressRing({ done, total }: { done: number; total: number }) {
@@ -141,6 +187,9 @@ export function TasksPage() {
   };
   const setWhen = (when: When) => setFilter({ ...filter, when });
   const [showDone, setShowDone] = useState(false);
+  const [view, setView] = useStoredString("ph-task-view", ["list", "board"] as const, "list");
+  const [boardBy, setBoardBy] = useStoredString<BoardBy>("ph-task-board", ["due", "project", "priority"] as const, "due");
+  const board = view === "board";
   const inputRef = useRef<HTMLInputElement>(null);
   const today = todayISO(now);
 
@@ -199,7 +248,8 @@ export function TasksPage() {
 
   return (
     <div className="h-full overflow-y-auto">
-      <div className="mx-auto max-w-[880px] px-10 pb-28 pt-10">
+      <div className={clsx("mx-auto px-10 pt-10", board ? "max-w-none pb-6" : "max-w-[880px] pb-28")}>
+        <div className={clsx(board && "max-w-[880px]")}>
         <header className="mb-7 flex items-end gap-6">
           <div className="min-w-0 flex-1">
             <div className="text-[12.5px] font-semibold uppercase tracking-[0.1em] text-faint">{formatLong(today)}</div>
@@ -220,11 +270,38 @@ export function TasksPage() {
         </header>
 
         <QuickAdd big autoFocus inputRef={inputRef} defaults={project ? { projectId: project.id } : undefined} placeholder={project ? `Nuova attività in ${project.name}…` : undefined} />
-        <p className="mt-2 px-1 text-[11.5px] text-faint">
+        <p className={clsx("mt-2 px-1 text-[11.5px] text-faint", board && "hidden")}>
           <span className="font-medium">#</span> progetto · <span className="font-medium">!</span> o <span className="font-medium">-</span> quando ricevere il promemoria (Tab per completare) · capisce anche «domani alle 15», «ogni lunedì» · incolla o trascina immagini e file · tasto <span className="font-medium">N</span> per tornare qui
         </p>
 
-        <div className="mt-6 flex flex-col gap-2" role="group" aria-label="Filtri">
+        <div className="mt-6 flex flex-wrap items-center gap-2">
+          <Segmented
+            label="Vista"
+            value={view}
+            onChange={setView}
+            options={[
+              { value: "list", label: "Elenco", icon: <List size={14} /> },
+              { value: "board", label: "Bacheca", icon: <Columns3 size={14} /> },
+            ]}
+          />
+          {board && (
+            <>
+              <span className="ml-2 text-[12px] text-faint">Colonne per</span>
+              <Segmented
+                label="Colonne della bacheca"
+                value={boardBy}
+                onChange={setBoardBy}
+                options={[
+                  { value: "due", label: "Scadenza" },
+                  { value: "project", label: "Progetto" },
+                  { value: "priority", label: "Priorità" },
+                ]}
+              />
+              <span className="ml-auto text-[11.5px] text-faint">Trascina le schede tra le colonne per ripianificare</span>
+            </>
+          )}
+        </div>
+        <div className="mt-3 flex flex-col gap-2" role="group" aria-label="Filtri">
           <div className="flex flex-wrap items-center gap-2">
             <Pill active={filter.when === "all"} onClick={() => setWhen("all")}>
               Tutte <span className="opacity-60 tabular">{countFor({ when: "all" })}</span>
@@ -275,7 +352,13 @@ export function TasksPage() {
           )}
         </div>
 
-        <div className="mt-6 flex flex-col gap-6">
+        </div>
+        {board && (
+          <div className="mt-6">
+            <TaskBoard tasks={filtered} by={boardBy} now={now} selectedProjects={filter.projects} />
+          </div>
+        )}
+        <div className={clsx("mt-6 flex-col gap-6", board ? "hidden" : "flex")}>
           {groups.map((g) => (
             <Section key={g.key} group={g} now={now} showProject={!project} />
           ))}

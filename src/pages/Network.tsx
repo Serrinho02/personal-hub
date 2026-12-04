@@ -1,7 +1,7 @@
 /** Sezione «Rete»: calcolatore di subnet, subnetting, VLSM, aggregazione, IPv6 e tabella dei prefissi. */
 import clsx from "clsx";
 import { AlertTriangle, Check, CheckCircle2, ClipboardCopy, FilePlus2, Plus, Trash2, XCircle } from "lucide-react";
-import { useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Button, Input, Select, Textarea } from "../components/ui";
 import {
   aggregate,
@@ -38,8 +38,10 @@ import {
 } from "../core/subnet";
 import { useHub } from "../store/hub";
 import { toast, useUi } from "../store/ui";
+import { DeviceInventory } from "../components/DeviceInventory";
+import { IpamView } from "../components/IpamView";
 
-type Tab = "calc" | "split" | "vlsm" | "aggr" | "v6" | "table";
+type Tab = "calc" | "split" | "vlsm" | "aggr" | "v6" | "table" | "inventory" | "ipam";
 const TABS: { id: Tab; label: string }[] = [
   { id: "calc", label: "Calcolatore" },
   { id: "split", label: "Subnetting" },
@@ -47,6 +49,8 @@ const TABS: { id: Tab; label: string }[] = [
   { id: "aggr", label: "Aggregazione e intervalli" },
   { id: "v6", label: "IPv6" },
   { id: "table", label: "Tabella prefissi" },
+  { id: "inventory", label: "Inventario dispositivi" },
+  { id: "ipam", label: "IPAM" },
 ];
 
 /** Stato salvato solo su questo PC (ultimi valori inseriti). */
@@ -720,13 +724,17 @@ function PrefixTable() {
 
 // ------------------------------------------------------------------ pagina
 
-export function NetworkPage() {
+export function NetworkPage({ openDevice }: { openDevice?: string }) {
   const [tab, setTab] = useLocal<Tab>("tab", "calc");
+  // aperto dalla ricerca: va all'inventario con il dispositivo
+  useEffect(() => {
+    if (openDevice) setTab("inventory");
+  }, [openDevice]); // eslint-disable-line react-hooks/exhaustive-deps
   return (
     <div className="h-full overflow-y-auto">
       <div className="px-10 pb-5 pt-9">
         <h1 className="text-[28px] font-bold tracking-tight">Rete</h1>
-        <div className="mt-1 text-[13.5px] text-muted">Calcolatore di subnet, subnetting, VLSM, aggregazione di route e IPv6. Tutto offline.</div>
+        <div className="mt-1 text-[13.5px] text-muted">Calcolatore di subnet, subnetting, VLSM, aggregazione di route, IPv6 e inventario dei dispositivi. Tutto offline.</div>
         <div role="tablist" aria-label="Strumenti di rete" className="mt-5 flex flex-wrap gap-1.5">
           {TABS.map((t) => (
             <button
@@ -735,7 +743,7 @@ export function NetworkPage() {
               role="tab"
               aria-selected={tab === t.id}
               onClick={() => setTab(t.id)}
-              className={clsx("h-8 rounded-full px-3.5 text-[13px] font-medium transition-colors", tab === t.id ? "bg-text text-panel" : "border border-line bg-panel text-muted hover:text-text")}
+              className={clsx("h-8 rounded-full px-3.5 text-[13px] font-medium transition-colors", tab === t.id ? "border border-accent/40 bg-accent-soft text-accent" : "border border-line bg-panel text-muted hover:text-text")}
             >
               {t.id === tab && <Check size={12} className="-ml-0.5 mr-1 inline" />}
               {t.label}
@@ -750,6 +758,8 @@ export function NetworkPage() {
         {tab === "aggr" && <Aggregation />}
         {tab === "v6" && <Ipv6 />}
         {tab === "table" && <PrefixTable />}
+        {tab === "inventory" && <DeviceInventory openId={openDevice} />}
+        {tab === "ipam" && <IpamView />}
       </div>
     </div>
   );

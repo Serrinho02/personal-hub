@@ -127,6 +127,7 @@ export interface Backend {
   writePreview(ownerId: string, dataBase64: string): Promise<string>;
   exportBinary(fileName: string, dataBase64: string, ext: string, label: string): Promise<boolean>;
   openUrl(url: string): Promise<void>;
+  openSsh(host: string, port?: number, user?: string): Promise<void>;
   backupNow(label: string): Promise<string>;
   backupAuto(): Promise<string | null>;
   listBackups(): Promise<BackupInfo[]>;
@@ -207,6 +208,7 @@ async function createTauriBackend(): Promise<Backend> {
     writePreview: (ownerId, dataBase64) => call("write_preview", { ownerId, dataBase64 }),
     exportBinary: (fileName, dataBase64, ext, label) => call("export_binary", { fileName, dataBase64, ext, label }),
     openUrl: (url) => call("open_url", { url }),
+    openSsh: (host, port, user) => call("open_ssh", { host, port: port ?? null, user: user ?? null }),
     backupNow: (label) => call("backup_now", { label }),
     backupAuto: () => call("backup_auto"),
     listBackups: () => call("list_backups"),
@@ -240,14 +242,14 @@ function createMemoryBackend(): Backend {
       if (raw) {
         const d = JSON.parse(raw) as Db;
         d.data ??= {};
-        for (const c of ["tasks", "projects", "events", "notes", "inbox", "diagrams"]) d.data[c] ??= {};
+        for (const c of ["tasks", "projects", "events", "notes", "inbox", "diagrams", "devices", "subnets"]) d.data[c] ??= {};
         d.trash ??= [];
         return d;
       }
     } catch {
       /* archivio di anteprima illeggibile: si riparte vuoti */
     }
-    return { dataDir: null, data: { tasks: {}, projects: {}, events: {}, notes: {}, inbox: {}, diagrams: {} }, trash: [], settings: null };
+    return { dataDir: null, data: { tasks: {}, projects: {}, events: {}, notes: {}, inbox: {}, diagrams: {}, devices: {}, subnets: {} }, trash: [], settings: null };
   };
   let db = load();
   db.data.diagrams ??= {};
@@ -398,6 +400,10 @@ function createMemoryBackend(): Backend {
       a.download = fileName;
       a.click();
       return true;
+    },
+    openSsh: async (host, port, user) => {
+      // anteprima nel browser: prova con il gestore ssh:// del sistema
+      window.open(`ssh://${user ? encodeURIComponent(user) + "@" : ""}${host}${port && port !== 22 ? ":" + port : ""}`, "_blank");
     },
     openUrl: async (url) => {
       window.open(url, "_blank", "noopener");

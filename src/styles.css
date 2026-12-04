@@ -306,6 +306,39 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
   padding: 0;
   font-size: inherit;
 }
+/* blocchi di codice con barra (linguaggio, copia) */
+.hub-code pre {
+  margin: 0;
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+.hub-code pre.hub-code-wrap {
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.hub-code .hljs-comment { color: #8a8f98; font-style: italic; }
+.hub-code .hljs-keyword, .hub-code .hljs-built_in { color: #7c3aed; font-weight: 600; }
+.hub-code .hljs-section { color: #0369a1; font-weight: 700; }
+.hub-code .hljs-attr, .hub-code .hljs-attribute, .hub-code .hljs-variable, .hub-code .hljs-property { color: #0e7490; }
+.hub-code .hljs-string, .hub-code .hljs-regexp { color: #15803d; }
+.hub-code .hljs-number, .hub-code .hljs-symbol { color: #c2410c; }
+.hub-code .hljs-literal, .hub-code .hljs-type { color: #b45309; font-weight: 600; }
+.hub-code .hljs-title, .hub-code .hljs-title.function_, .hub-code .hljs-title.class_ { color: #2563eb; font-weight: 600; }
+.hub-code .hljs-meta { color: #be185d; }
+.hub-code .hljs-tag, .hub-code .hljs-name { color: #2563eb; }
+.hub-code .hljs-addition { color: #15803d; background: #dcfce7; }
+.hub-code .hljs-deletion { color: #b91c1c; background: #fee2e2; }
+.hub-code .hljs-punctuation { color: var(--muted); }
+.dark .hub-code .hljs-keyword, .dark .hub-code .hljs-built_in { color: #c4b5fd; }
+.dark .hub-code .hljs-section { color: #7dd3fc; }
+.dark .hub-code .hljs-attr, .dark .hub-code .hljs-attribute, .dark .hub-code .hljs-variable, .dark .hub-code .hljs-property { color: #67e8f9; }
+.dark .hub-code .hljs-string, .dark .hub-code .hljs-regexp { color: #86efac; }
+.dark .hub-code .hljs-number, .dark .hub-code .hljs-symbol { color: #fdba74; }
+.dark .hub-code .hljs-literal, .dark .hub-code .hljs-type { color: #fcd34d; }
+.dark .hub-code .hljs-title, .dark .hub-code .hljs-tag, .dark .hub-code .hljs-name { color: #93c5fd; }
+.dark .hub-code .hljs-meta { color: #f9a8d4; }
+.dark .hub-code .hljs-addition { background: #14532d55; color: #86efac; }
+.dark .hub-code .hljs-deletion { background: #7f1d1d55; color: #fca5a5; }
 .hub-editor hr {
   border: 0;
   border-top: 1px solid var(--line);
@@ -582,3 +615,98 @@ input[type="datetime-local"]::-webkit-calendar-picker-indicator {
 .pdf-off .pdf-text { pointer-events: none; user-select: none; }
 .hub-editor mark[data-color] { color: #111; }
 .hub-editor sup, .hub-editor sub { font-size: 0.72em; }
+
+/* ---------------------------------------------------------------- riquadri (callout) */
+.hub-editor .hub-callout {
+  --c: #0ea5e9;
+  --bg: rgb(14 165 233 / 0.08);
+  border: 1px solid color-mix(in srgb, var(--c) 35%, transparent);
+  border-left: 4px solid var(--c);
+  background: var(--bg);
+  border-radius: 8px;
+  padding: 0.55em 1em 0.65em;
+  margin: 0.8em 0;
+}
+.hub-editor .hub-callout::before {
+  content: attr(data-label);
+  display: block;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--c);
+  margin-bottom: 0.2em;
+  user-select: none;
+  pointer-events: none;
+}
+.hub-editor .hub-callout > :first-child { margin-top: 0; }
+.hub-editor .hub-callout > :last-child { margin-bottom: 0; }
+.hub-editor .hub-callout[data-callout="tip"] { --c: #16a34a; --bg: rgb(22 163 74 / 0.08); }
+.hub-editor .hub-callout[data-callout="tip"]::before { content: "💡  " attr(data-label); }
+.hub-editor .hub-callout[data-callout="info"] { --c: #2563eb; --bg: rgb(37 99 235 / 0.07); }
+.hub-editor .hub-callout[data-callout="info"]::before { content: "ℹ️  " attr(data-label); }
+.hub-editor .hub-callout[data-callout="warning"] { --c: #d97706; --bg: rgb(245 158 11 / 0.1); }
+.hub-editor .hub-callout[data-callout="warning"]::before { content: "⚠️  " attr(data-label); }
+.hub-editor .hub-callout[data-callout="danger"] { --c: #dc2626; --bg: rgb(220 38 38 / 0.07); }
+.hub-editor .hub-callout[data-callout="danger"]::before { content: "⛔  " attr(data-label); }
+.hub-editor .hub-callout[data-callout="success"] { --c: #7c3aed; --bg: rgb(124 58 237 / 0.07); }
+.hub-editor .hub-callout[data-callout="success"]::before { content: "✅  " attr(data-label); }
+
+/* pennello copia formato */
+.hub-editor.hub-painting,
+.hub-editor.hub-painting * {
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='22' height='22' viewBox='0 0 24 24' fill='none' stroke='%234f46e5' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m14.622 17.897-10.68-2.913'/%3E%3Cpath d='M18.376 2.622a1 1 0 1 1 3.002 3.002L17.36 9.643a.5.5 0 0 0 0 .707l.944.944a2.41 2.41 0 0 1 0 3.408l-.944.944a.5.5 0 0 1-.707 0L8.354 7.348a.5.5 0 0 1 0-.707l.944-.944a2.41 2.41 0 0 1 3.408 0l.944.944a.5.5 0 0 0 .707 0z'/%3E%3Cpath d='M9 8c-1.804 2.71-3.97 3.46-6.583 3.948a.507.507 0 0 0-.302.819l7.32 8.883a1 1 0 0 0 1.185.204C12.735 20.405 16 16.792 16 15'/%3E%3C/svg%3E") 3 20, text !important;
+}
+
+/* ricerca nella pagina */
+.hub-editor .hub-search-match { background: rgb(250 204 21 / 0.45); border-radius: 2px; box-shadow: 0 0 0 1px rgb(250 204 21 / 0.45); }
+.hub-editor .hub-search-current { background: #f97316; color: #fff; box-shadow: 0 0 0 1px #f97316; }
+
+/* collegamenti tra pagine [[...]] */
+.hub-note-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 0 5px 0 3px;
+  margin: 0 1px;
+  border-radius: 6px;
+  color: var(--accent);
+  background: var(--accent-soft);
+  font-weight: 500;
+  cursor: pointer;
+  line-height: 1.35;
+  vertical-align: baseline;
+  text-decoration: none;
+  transition: background 0.12s;
+}
+.hub-note-link:hover {
+  background: color-mix(in srgb, var(--accent) 18%, var(--panel));
+  text-decoration: underline;
+}
+.hub-note-link.is-missing {
+  color: var(--faint);
+  background: var(--panel-2);
+  text-decoration: line-through;
+  cursor: default;
+}
+.hub-note-link-icon {
+  display: inline-flex;
+  opacity: 0.75;
+}
+.ProseMirror-selectednode .hub-note-link,
+.hub-note-link.ProseMirror-selectednode {
+  outline: 2px solid var(--accent);
+}
+.hub-note-link.is-device {
+  color: #0e7490;
+  background: color-mix(in srgb, #06b6d4 12%, var(--panel));
+}
+.dark .hub-note-link.is-device {
+  color: #67e8f9;
+}
+.hub-device-ip {
+  font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+  font-size: 0.82em;
+  opacity: 0.75;
+  margin-left: 2px;
+}

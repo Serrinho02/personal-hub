@@ -10,10 +10,10 @@ use std::thread::sleep;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Collezioni con un file per elemento.
-pub const COLLECTIONS: [&str; 6] = ["tasks", "projects", "events", "notes", "inbox", "diagrams"];
+pub const COLLECTIONS: [&str; 8] = ["tasks", "projects", "events", "notes", "inbox", "diagrams", "devices", "subnets"];
 /// Tutte le sottocartelle gestite dall'app.
-pub const FOLDERS: [&str; 11] = [
-    "tasks", "projects", "events", "notes", "inbox", "diagrams", "attachments", "settings", "trash", "conflicts", "backups",
+pub const FOLDERS: [&str; 13] = [
+    "tasks", "projects", "events", "notes", "inbox", "diagrams", "devices", "subnets", "attachments", "settings", "trash", "conflicts", "backups",
 ];
 pub const FORMAT_VERSION: u64 = 1;
 /// Oltre questo intervallo un lock di un altro PC è considerato abbandonato.

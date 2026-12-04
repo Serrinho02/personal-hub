@@ -1,4 +1,5 @@
 import clsx from "clsx";
+import { useKeepAwakeActive } from "./KeepAwake";
 import { AlertTriangle, CheckCircle2, ChevronDown, ChevronRight, Info, ListChecks, Lock, Moon, Network, NotebookPen, PanelLeftClose, PanelLeftOpen, PanelRightOpen, Plus, Router, Search, Settings as SettingsIcon, StickyNote, Sun, Trash2, X, XCircle } from "lucide-react";
 import { useMemo, useState, type ReactNode } from "react";
 import { blankProject } from "../core/model";
@@ -113,15 +114,18 @@ export function Sidebar() {
   // un progetto è nascosto se uno dei suoi padri è chiuso
   const visible = activeProjects.filter((t) => !ancestors(t.project, projects).some((a) => closed.includes(a.id)));
   const dark = settings.theme === "dark" || (settings.theme === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+  const awake = useKeepAwakeActive();
   return (
     <aside aria-label="Navigazione" data-collapsed={collapsed || undefined} className={clsx("flex h-full shrink-0 flex-col pb-3 pt-4 transition-[width] duration-200", collapsed ? "w-[64px] px-2" : "w-[248px] px-3")}>
       <div className={clsx("flex items-center gap-2.5 pb-4", collapsed ? "flex-col px-0" : "px-2")}>
-        <div className="grad flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] text-white shadow-[0_6px_16px_-6px_var(--accent)]">
+        <div className="grad relative flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] text-white shadow-[0_6px_16px_-6px_var(--accent)]">
           <CheckCircle2 size={17} strokeWidth={2.4} />
+          {awake !== null && <span data-dot={awake ? "on" : "off"} aria-hidden className={clsx("absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-[var(--bg)]", awake ? "bg-emerald-500" : "bg-red-500")} />}
         </div>
         {!collapsed && (
           <div className="flex-1 leading-tight">
             <div className="text-[14.5px] font-bold tracking-tight">Personal Hub</div>
+            <div className="text-[10.5px] text-faint">di Serra Nicola</div>
           </div>
         )}
         <button type="button" onClick={toggleSidebar} title={collapsed ? "Espandi la barra (Ctrl+\\)" : "Riduci la barra (Ctrl+\\)"} aria-label={collapsed ? "Espandi la barra laterale" : "Riduci la barra laterale"} className="flex h-7 w-7 items-center justify-center rounded-lg text-faint transition-colors hover:bg-panel hover:text-text">
@@ -260,7 +264,7 @@ export function ConfirmDialog() {
       width={440}
       footer={
         <>
-          <Button onClick={() => req.resolve(false)}>Annulla</Button>
+          <Button onClick={() => req.resolve(false)}>{req.cancelLabel ?? "Annulla"}</Button>
           <Button variant={req.danger ? "danger" : "primary"} autoFocus onClick={() => req.resolve(true)}>
             {req.confirmLabel}
           </Button>

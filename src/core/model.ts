@@ -1,6 +1,8 @@
 /** Valori predefiniti e normalizzazione dei file letti da disco (tollera file modificati a mano). */
 import { nowLocal } from "./dates";
 import { newId } from "./ids";
+import { normalizeDevice } from "./devices";
+import { normalizeSubnet } from "./ipam";
 import type { Category, Collection, Diagram, HubEvent, InboxItem, Note, Priority, Project, Settings, Task, PdfAnnotation } from "./types";
 
 const str = (v: unknown, d = ""): string => (typeof v === "string" ? v : d);
@@ -125,7 +127,7 @@ export function normalizeNote(raw: Record<string, unknown>): Note {
     ...base(raw),
     title: str(raw.title),
     body: str(raw.body),
-    kind: (["note", "meeting", "reference", "folder", "pdf"].includes(str(raw.kind)) ? raw.kind : "note") as Note["kind"],
+    kind: (["note", "meeting", "reference", "folder", "pdf", "email"].includes(str(raw.kind)) ? raw.kind : "note") as Note["kind"],
     projectId: optStr(raw.projectId),
     tags: strArr(raw.tags),
     pinned: bool(raw.pinned),
@@ -138,6 +140,14 @@ export function normalizeNote(raw: Record<string, unknown>): Note {
       raw.file && typeof raw.file === "object" && typeof (raw.file as { target?: unknown }).target === "string"
         ? { target: String((raw.file as { target: string }).target), name: str((raw.file as { name?: unknown }).name, "documento.pdf"), size: typeof (raw.file as { size?: unknown }).size === "number" ? ((raw.file as { size: number }).size) : undefined }
         : undefined,
+    email:
+      raw.email && typeof raw.email === "object"
+        ? (() => {
+            const e = raw.email as Record<string, unknown>;
+            return { subject: str(e.subject), from: optStr(e.from), to: optStr(e.to), date: optStr(e.date), attachments: typeof e.attachments === "number" ? e.attachments : undefined };
+          })()
+        : undefined,
+    fulltext: typeof raw.fulltext === "string" ? raw.fulltext : undefined,
     annotations: Array.isArray(raw.annotations) ? (raw.annotations as PdfAnnotation[]).filter((a) => a && typeof a.page === "number" && typeof a.type === "string") : undefined,
   };
 }
@@ -172,6 +182,8 @@ export const NORMALIZERS: { [K in Collection]: (raw: Record<string, unknown>) =>
   notes: normalizeNote,
   inbox: normalizeInbox,
   diagrams: normalizeDiagram,
+  devices: normalizeDevice,
+  subnets: normalizeSubnet,
 };
 
 export const CATEGORY_COLORS = ["#6366f1", "#0ea5e9", "#10b981", "#f59e0b", "#ef4444", "#ec4899", "#8b5cf6", "#64748b"];
